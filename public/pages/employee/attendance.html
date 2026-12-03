@@ -76,28 +76,24 @@
 
                 <div style="display:flex;gap:12px;align-items:flex-start;flex-wrap:wrap;">
                     <div style="flex:0 0 260px;display:flex;flex-direction:column;gap:8px;">
-                        <video id="camVideo" width="260" height="195" style="border-radius:8px;border:2px solid var(--border);background:#000;display;"></video>
-                        <canvas id="camCanvas" width="260" height="195" style="border-radius:8px;border:2px dashed var(--border);background:#fafafa;display:none;"></canvas>
+                        <div style="position:relative;">
+                            <video id="camVideo" autoplay playsinline muted style="width:100%;height:auto;border-radius:8px;background:#000;display:none;"></video>
+                            <canvas id="camFaceOverlay" aria-hidden="true" style="position:absolute;inset:0;width:100%;height:100%;pointer-events:none;"></canvas>
+                        </div>
+                        <canvas id="camCanvas" style="width:100%;height:auto;border-radius:8px;display:none;"></canvas>
                     </div>
 
                     <div style="flex:1;min-width:240px;display:flex;flex-direction:column;gap:8px;">
                         <button class="btn btn-primary" id="btnStartCam"><i class="fas fa-video"></i> Start Camera</button>
                         <button class="btn btn-success" id="btnCapture" style="display:none;"><i class="fas fa-camera-retro"></i> Capture Photo</button>
                         <button class="btn btn-secondary" id="btnRetake" style="display:none;"><i class="fas fa-undo"></i> Retake</button>
-                        <div class="face-status" id="faceStatus" style="padding:8px;border-radius:6px;font-size:0.85rem;font-weight:600;text-align:center;display:none;">
-                            <span id="faceStatusIcon">🔍</span> <span id="faceStatusText">Initializing camera...</span>
-                        </div>
-                        <div class="face-box" id="faceBox" style="width:260px;height:195px;position:absolute;top:0;left:0;pointer-events:none;border-radius:8px;display:none;">
-                            <div class="face-box-inner" style="position:absolute;top:0;left:0;width:100%;height:100%;border:2px solid transparent;transition:border-color 0.15s;"></div>
-                        </div>
                         <button class="btn btn-success" id="btnCheckIn" style="display:none;width:100%;"><i class="fas fa-sign-in-alt"></i> Check-In</button>
                         <button class="btn btn-danger" id="btnCheckOut" style="display:none;width:100%;"><i class="fas fa-sign-out-alt"></i> Check-Out</button>
                     </div>
                 </div>
 
-                <input type="hidden" id="capturedPhoto" />
                 <div id="camError" style="color:var(--danger);font-size:0.85rem;margin-top:8px;display:none;"></div>
-                <div id="checkinMsg" style="margin-top:12px;min-height:30px;"></div>
+                <div id="checkinMsg" role="status" style="margin-top:12px;min-height:30px;"></div>
             </div>
 
             <div class="card slide-up stagger-2">
@@ -176,45 +172,15 @@
             .att-stats-grid .stat-info h3 { font-size: 0.95rem; }
             .cal-weekday { font-size: 0.58rem; padding: 5px 0; }
         }
-        .face-guide {
-            position: absolute;
-            top: 50%; left: 50%;
-            transform: translate(-50%, -50%);
-            width: 200px; height: 200px;
-            border: 2px dashed var(--border);
-            border-radius: 50%;
-            display: flex;
-            align-items: center;
-            justify-content: center;
-            color: var(--text-tertiary);
-            font-size: 0.75rem;
-            transition: border-color 0.2s, background 0.2s;
-        }
-        .face-guide.active {
-            border-color: var(--primary);
-            background: var(--primary-50, #EEF2FF);
-            color: var(--primary);
-        }
-        .face-guide .instructions {
-            text-align: center;
-            max-width: 180px;
-            padding: 8px;
-        }
-        .face-guide .hint {
-            font-size: 0.65rem;
-            margin-top: 4px;
-            color: var(--text-tertiary);
-        }
-        .detection-pending { opacity: 0.7; }
     </style>
 
     <script src="../../js/auth.js"></script>
     <script src="../../js/dashboard.js"></script>
     <script src="../../js/tickets.js"></script>
 
-    <!-- TensorFlow.js and MediaPipe face detection models -->
-    <script src="https://cdn.jsdelivr.net/npm/@tensorflow/tfjs@latest"></script>
-    <script src="https://cdn.jsdelivr.net/npm/@tensorflow-models/face-detection@latest"></script>
+    <script defer src="https://cdn.jsdelivr.net/npm/@tensorflow/tfjs@4.22.0/dist/tf.min.js"></script>
+    <script defer src="https://cdn.jsdelivr.net/npm/@tensorflow-models/face-detection@1.0.3/dist/face-detection.min.js"></script>
+    <script src="/js/attendance-face-capture.js"></script>
 
     <script>
         const dayNames = ['Sunday','Monday','Tuesday','Wednesday','Thursday','Friday','Saturday'];
@@ -228,22 +194,6 @@
         let lastLeaveDays = new Set();
         let leaveClass = {};
         let lastMonthCounts = null;
-
-        let tfModel = null;           // TensorFlow face detection model
-        let videoElem = null;
-        let canvasElem = null;
-        let ctx = null;
-        let faceBoxElem = null;
-        let faceStatusElem = null;
-        let faceStatusIcon = null;
-        let faceStatusText = null;
-        let camError = null;
-        let checkinMsg = null;
-        let capturedBase64 = null;
-        let camStream = null;
-        let isFaceDetected = false;
-        let detectionStableCount = 0;
-        const STABLE_REQUIRED = 3;  // frames of consistent detection
 
         document.addEventListener('DOMContentLoaded', () => {
             if (!checkAuth()) throw new Error('Not authenticated');
@@ -535,254 +485,80 @@
             html += statCard(counts.holiday, 'Holidays', cardColors.holiday);
             html += '</div>';
             return html;
-        // ---------- Face detection + Attendance Check-In/Out ----------
+        }
+
+        const videoElem = document.getElementById('camVideo');
+        const canvasElem = document.getElementById('camCanvas');
+        const faceOverlay = document.getElementById('camFaceOverlay');
+        const btnStart = document.getElementById('btnStartCam');
+        const btnCapture = document.getElementById('btnCapture');
+        const btnRetake = document.getElementById('btnRetake');
+        const btnCheckIn = document.getElementById('btnCheckIn');
+        const btnCheckOut = document.getElementById('btnCheckOut');
+        const camError = document.getElementById('camError');
+        const checkinMsg = document.getElementById('checkinMsg');
         let camStream = null;
-        let isFaceDetected = false;
+        let stopFacePreview;
         let capturedBase64 = null;
-        const MIN_FACE_CONFIDENCE = 0.5;
-        const MIN_STABLE_FRAMES = 3;
 
-        videoElem = document.getElementById('camVideo');
-        canvasElem = document.getElementById('camCanvas');
-        ctx = canvasElem.getContext('2d');
-        faceBoxElem = document.getElementById('faceBox');
-        faceStatusElem = document.getElementById('faceStatus');
-        faceStatusIcon = document.getElementById('faceStatusIcon');
-        faceStatusText = document.getElementById('faceStatusText');
-        btnStart = document.getElementById('btnStartCam');
-        btnCapture = document.getElementById('btnCapture');
-        btnRetake = document.getElementById('btnRetake');
-        btnCheckIn = document.getElementById('btnCheckIn');
-        btnCheckOut = document.getElementById('btnCheckOut');
-        camError = document.getElementById('camError');
-        checkinMsg = document.getElementById('checkinMsg');
-        photoInput = document.getElementById('capturedPhoto');
-
-        // TensorFlow.js face detection model
-        async function loadTfFaceModel() {
-            if (tfModel) return tfModel;
-            try {
-                tfModel = await faceDetection.SSDMobilenetv1.loadFromTensorFlowModelsBundle('');
-                // Fallback: use the default model bundle path
-                // The model will be downloaded automatically on first detectFace call
-                // if using fromTFHub, or we can use loadWeightsFromUrl
-                tfModel.setMinDetectionConfidence(MIN_FACE_CONFIDENCE);
-                return tfModel;
-            } catch (e) {
-                console.warn('Could not load TensorFlow face model from default bundle', e);
-                // Try loading from TF Hub
-                try {
-                    // SSD Mobilenet v1 from TF Hub
-                    const model = await faceDetection.loadTfjsModel(
-                        'https://cdn.jsdelivr.net/npm/@tensorflow-models/face-detection@1.1.5/models/ssd-mobilnet/',
-                        'https://storage.googleapis.com/tfjs-models/tfjs/ssd_mobilnet/manifest.json'
-                    );
-                    model.setMinDetectionConfidence(MIN_FACE_CONFIDENCE);
-                    tfModel = model;
-                    return tfModel;
-                } catch (e2) {
-                    console.error('Face detection model loading failed', e2);
-                    return null;
-                }
-            }
-        }
-
-        async function loadFaceModelsTfjs() {
-            try {
-                // Initialize TensorFlow.js
-                if (!tfjs) {
-                    // tfjs is already loaded via CDN script tag
-                }
-                // The face-detection model will be loaded on demand
-                faceStatusText.textContent = 'Loading face detection model...';
-                await loadTfFaceModel();
-                faceStatusText.textContent = 'Face detection ready. Start camera.';
-            } catch (e) {
-                console.warn('TensorFlow face model loading issue', e);
-                faceStatusText.textContent = 'Face detection unavailable - blank check only.';
-                faceStatus.style.display = 'none';
-            }
-        }
-
-        async function startCamera() {
+        btnStart.onclick = async () => {
+            btnStart.disabled = true;
+            camError.style.display = 'none';
+            showMsg('');
             try {
                 camStream = await navigator.mediaDevices.getUserMedia({
-                    video: { facingMode: 'environment', width: 640, height: 480 },
+                    video: { facingMode: 'user', width: { ideal: 640 } },
                     audio: false
                 });
                 videoElem.srcObject = camStream;
                 videoElem.style.display = 'block';
+                stopFacePreview = AttendanceFaceCapture.watch(videoElem, faceOverlay, showLiveFaceStatus);
                 btnStart.style.display = 'none';
                 btnCapture.style.display = 'inline-block';
-                camError.style.display = 'none';
-                faceStatus.style.display = 'block';
-                faceBox.style.display = 'block';
-                detectFaceLoop();
-            } catch (e) {
-                camError.textContent = 'Camera access denied. Please allow camera permission.';
+            } catch (error) {
+                camError.textContent = 'Unable to open the camera. Check your camera permissions.';
                 camError.style.display = 'block';
-                console.error(e);
+            } finally {
+                btnStart.disabled = false;
             }
-        }
-
-        async function detectFaceLoop() {
-            if (!camStream) return;
-            if (videoElem.readyState < 2) { setTimeout(detectFaceLoop, 100); return; }
-
-            try {
-                // Detect face using TensorFlow.js
-                const detections = await detectFaceTensorFlow(videoElem);
-                
-                if (detections && detections.length > 0) {
-                    // Take the best detection (highest confidence)
-                    const best = detections[0];
-                    if (best.score >= MIN_FACE_CONFIDENCE) {
-                        isFaceDetected = true;
-                        detectionStableCount++;
-                        if (detectionStableCount >= STABLE_REQUIRED) {
-                            // Enable capture after stable detection
-                            btnCapture.disabled = false;
-                            faceStatusIcon.textContent = '✅';
-                            faceStatusText.textContent = 'Face detected! Ready to capture.';
-                            faceStatus.style.background = '#d1fae5';
-                            faceStatus.style.color = '#065f46';
-                            
-                            // Draw face bounding box
-                            drawFaceBox(best.box);
-                            faceBoxElem.style.display = 'block';
-                        }
-                    } else {
-                        isFaceDetected = false;
-                        detectionStableCount = 0;
-                        btnCapture.disabled = true;
-                        faceStatusIcon.textContent = '❌';
-                        faceStatusText.textContent = 'Face detected but low confidence. Please adjust position.';
-                        faceStatus.style.background = '#fbbf24';
-                        faceStatus.style.color = '#92400e';
-                        faceBoxElem.style.display = 'none';
-                    }
-                } else {
-                    isFaceDetected = false;
-                    detectionStableCount = 0;
-                    btnCapture.disabled = true;
-                    faceStatusIcon.textContent = '❌';
-                    faceStatusText.textContent = 'No face detected. Please show your face clearly.';
-                    faceStatus.style.background = '#fee2e2';
-                    faceStatus.style.color = '#991b1b';
-                    faceBoxElem.style.display = 'none';
-                }
-            } catch (e) {
-                // ignore frame errors
-            }
-            setTimeout(detectFaceLoop, 300);
-        }
-
-        // Detect face using TensorFlow.js SSD Mobilenet
-        async function detectFaceTensorFlow(videoElement) {
-            if (!tfModel) return [];
-            try {
-                // Resize video frame to model input size (128x128 for SSD Mobilenet)
-                const width = videoElement.videoWidth;
-                const height = videoElement.videoHeight;
-                
-                // Create a tensor from the video element
-                const tensor = tf.tidy(() => {
-                    // Extract from video, resize, and normalize
-                    const img = tf.browser.fromVideo(videoElement, 'rgb', [height, width]);
-                    const resized = img.resizeNearestNeighbor([128, 128]);
-                    // SSD Mobilenet expects pixel values [0, 1]
-                    return resized.toFloat().div(tf.scalar(255.0));
-                });
-                
-                // Run detection
-                const predictions = await tfModel.detect(tensor);
-                tensor.dispose();
-                
-                // Convert to our format
-                if (!predictions || predictions.length === 0) return [];
-                
-                // SSD Mobilenet returns [x, y, width, height] in resized coordinate space
-                // Scale back to original video dimensions
-                const scaleX = videoElement.videoWidth / 128;
-                const scaleY = videoElement.videoHeight / 128;
-                
-                return predictions.map(p => ({
-                    box: {
-                        x: p.box[0] * scaleX,
-                        y: p.box[1] * scaleY,
-                        width: p.box[2] * scaleX,
-                        height: p.box[3] * scaleY
-                    },
-                    score: p.score
-                }));
-            } catch (e) {
-                console.error('Face detection error', e);
-                return [];
-            }
-        }
-
-        function drawFaceBox(box) {
-            const faceInner = faceBoxElem.querySelector('.face-box-inner');
-            if (!faceInner) return;
-            
-            const videoWidth = videoElem.videoWidth || 260;
-            const videoHeight = videoElem.videoHeight || 195;
-            
-            // Normalize box coordinates to video dimensions
-            const x = box.x;
-            const y = box.y;
-            const w = Math.max(1, box.width);
-            const h = Math.max(1, box.height);
-            
-            faceInner.style.width = `${w}px`;
-            faceInner.style.height = `${h}px`;
-            faceInner.style.left = `${x}px`;
-            faceInner.style.top = `${y}px`;
-            
-            // Change border color based on detection state
-            faceInner.style.borderColor = '#10b981';
-            faceInner.style.boxShadow = '0 0 0 2px rgba(16, 185, 129, 0.15)';
-        }
-
-        btnStart.onclick = () => {
-            loadFaceModelsTfjs();
-            startCamera();
         };
 
-        btnCapture.onclick = () => {
-            if (!isFaceDetected) {
-                showMsg('Face is not recognized. Please click another photo and show your face clearly.', 'danger');
-                return;
-            }
-            // Capture the photo
-            ctx.drawImage(videoElem, 0, 0, canvasElem.width, canvasElem.height);
-            capturedBase64 = canvasElem.toDataURL('image/jpeg', 0.8);
-            photoInput.value = capturedBase64;
+        function showLiveFaceStatus(count) {
+            if (btnCapture.disabled) return;
+            showMsg(AttendanceFaceCapture.liveMessage(count), count === 1 ? 'success' : 'danger');
+        }
 
-            btnCapture.style.display = 'none';
-            btnRetake.style.display = 'inline-block';
-            btnCheckIn.style.display = 'block';
-            btnCheckOut.style.display = 'block';
-            videoElem.style.display = 'none';
-            faceStatus.style.display = 'none';
-            camError.style.display = 'none';
-            showMsg('Photo captured. Tap Check-In or Check-Out.', 'success');
+        btnCapture.onclick = async () => {
+            btnCapture.disabled = true;
+            showMsg('Scanning photo…', 'info');
+            try {
+                const result = await AttendanceFaceCapture.capture(videoElem);
+                capturedBase64 = result.photo;
+                showMsg(result.message, result.photo ? 'success' : 'danger');
+                if (!result.frame) return;
+                stopFacePreview();
+                videoElem.style.display = 'none';
+                AttendanceFaceCapture.showFrame(canvasElem, result.frame);
+                btnCapture.style.display = 'none';
+                btnRetake.style.display = 'inline-block';
+                btnCheckIn.style.display = result.photo ? 'block' : 'none';
+                btnCheckOut.style.display = result.photo ? 'block' : 'none';
+            } catch (error) {
+                showMsg('Face detection is unavailable. Please try again.', 'danger');
+            } finally {
+                btnCapture.disabled = false;
+            }
         };
 
         btnRetake.onclick = () => {
             capturedBase64 = null;
-            photoInput.value = '';
+            canvasElem.style.display = 'none';
             btnCapture.style.display = 'inline-block';
             btnRetake.style.display = 'none';
             btnCheckIn.style.display = 'none';
             btnCheckOut.style.display = 'none';
             videoElem.style.display = 'block';
-            faceStatus.style.display = 'block';
-            isFaceDetected = false;
-            detectionStableCount = 0;
-            btnCapture.disabled = true;
-            faceBoxElem.style.display = 'none';
-            detectFaceLoop();
+            stopFacePreview = AttendanceFaceCapture.watch(videoElem, faceOverlay, showLiveFaceStatus);
             showMsg('');
         };
 
@@ -803,7 +579,7 @@
                 return;
             }
             camError.style.display = 'none';
-            btnCheckIn.disabled = btnCheckOut.disabled = true;
+            btnRetake.disabled = btnCheckIn.disabled = btnCheckOut.disabled = true;
             showMsg('Sending...', 'info');
 
             try {
@@ -815,6 +591,8 @@
                 if (res.success) {
                     showMsg(res.message || (type + ' recorded successfully.'), 'success');
                     if (camStream) { camStream.getTracks().forEach(t => t.stop()); camStream = null; }
+                    videoElem.srcObject = null;
+                    canvasElem.style.display = 'none';
                     videoElem.style.display = 'none';
                     btnCapture.style.display = 'none';
                     btnRetake.style.display = 'none';
@@ -829,7 +607,7 @@
             } catch (e) {
                 showMsg('Network error. Please try again.', 'danger');
             } finally {
-                btnCheckIn.disabled = btnCheckOut.disabled = false;
+                btnRetake.disabled = btnCheckIn.disabled = btnCheckOut.disabled = false;
             }
         }
 
@@ -843,15 +621,6 @@
         btnCheckIn.onclick = () => submitAttendance('check-in');
         btnCheckOut.onclick = () => submitAttendance('check-out');
 
-        // Initialize - load face models lazily on first camera start
-        // (Not here to avoid unnecessary model download)
-        // loadFaceModelsTfjs();
-
-        // Keep old face status element visible but empty until camera starts
-        faceStatus.style.display = 'block';
-        faceStatusText.textContent = 'Click Start Camera to initialize face detection.';
-        faceStatus.style.background = '#e5e7eb';
-        faceStatus.style.color = '#374151';
     </script>
 </body>
 </html>
