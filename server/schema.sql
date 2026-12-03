@@ -311,6 +311,12 @@ CREATE TABLE IF NOT EXISTS attendance_photos (
     created_at TIMESTAMP DEFAULT NOW()
 );
 
+ALTER TABLE attendance ADD COLUMN IF NOT EXISTS overtime_hours DECIMAL(4,2) DEFAULT 0;
+ALTER TABLE attendance ADD COLUMN IF NOT EXISTS check_out_location TEXT;
+ALTER TABLE attendance ADD COLUMN IF NOT EXISTS photo_token_checkout TEXT;
+ALTER TABLE attendance_photos ADD COLUMN IF NOT EXISTS type VARCHAR(20) DEFAULT 'check_in'
+    CHECK (type IN ('check_in', 'check_out'));
+
 -- 18. PROFILE UPDATE REQUESTS
 CREATE TABLE IF NOT EXISTS profile_update_requests (
     id SERIAL PRIMARY KEY,

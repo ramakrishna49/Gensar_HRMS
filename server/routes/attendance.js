@@ -17,6 +17,7 @@ const {
 } = require('../utils/attendancePolicy');
 const { buildReportWorkbook, sendWorkbook } = require('../utils/excel');
 const { logAudit } = require('../utils/audit');
+const { runWithSchemaRepair } = require('../utils/schemaRepair');
 
 router.post('/check-in', verifyToken, validateFacePhoto, async (req, res) => {
     try {
@@ -131,10 +132,8 @@ router.post('/check-out', verifyToken, validateFacePhoto, async (req, res) => {
         }
         const today = istDateString();
         const now = istTimeString();
-        const location = req.body.location || '';
+        const location = typeof req.body.location === 'string' ? req.body.location : '';
 
-        // Selfie + location are mandatory on check-out as well.
-        // Face presence / blank check is already done by validateFacePhoto middleware.
         if (!location.trim()) {
             return res.status(400).json({
                 success: false,
@@ -143,70 +142,59 @@ router.post('/check-out', verifyToken, validateFacePhoto, async (req, res) => {
         }
 
         const checkIn = await query(
-            'SELECT check_in, status FROM attendance WHERE employee_id = $1 AND date = $2 AND check_out IS NULL',
+            'SELECT id, check_in, check_out FROM attendance WHERE employee_id = $1 AND date = $2',
             [req.user.id, today]
         );
-        
-        if (checkIn.rows.length === 0) {
+        const record = checkIn.rows[0];
+        if (!record?.check_in) {
             return res.status(400).json({ success: false, message: 'No check-in found for today' });
         }
-        
-        let overtime = 0;
-        const checkInTime = checkIn.rows[0].check_in;
+        if (record.check_out) {
+            return res.status(400).json({ success: false, message: 'Already checked out today' });
+        }
+
         const endSettings = await query(
-            `SELECT setting_key, setting_value FROM company_settings WHERE setting_key = 'office_end_time'`
+            "SELECT setting_value FROM company_settings WHERE setting_key = 'office_end_time'"
         );
-        const officeEnd = (endSettings.rows.length > 0 && endSettings.rows[0].setting_value) || '18:30:00';
-        if (checkInTime && now > officeEnd) {
-            const endParts = officeEnd.split(':').map(Number);
-            const nowParts = now.split(':').map(Number);
-            const endMins = endParts[0] * 60 + endParts[1];
-            const nowMins = nowParts[0] * 60 + nowParts[1];
-            overtime = Math.max(0, (nowMins - endMins) / 60);
+        const officeEnd = timeToMinutes(endSettings.rows[0]?.setting_value) ?? (18 * 60 + 30);
+        const nowMins = timeToMinutes(now);
+        const overtime = Math.max(0, (nowMins - officeEnd) / 60);
+
+        // A present or late shift under three hours counts as a half day.
+        const checkInMins = timeToMinutes(record.check_in);
+        const shortDay = checkInMins !== null && nowMins - checkInMins < 180;
+        const buffer = req.validatedPhotoBuffer;
+        const token = buffer && buffer.length <= 2 * 1024 * 1024
+            ? crypto.randomBytes(32).toString('hex') : null;
+
+        // Keep the checkout and its selfie in one statement so a photo write
+        // failure also rolls back the checkout and the employee can retry.
+        const result = await runWithSchemaRepair(() => query(
+            `WITH updated AS (
+                UPDATE attendance
+                SET check_out = $1, overtime_hours = $2, check_out_location = $3,
+                    status = CASE WHEN $4::boolean AND status IN ('present', 'late') THEN 'half-day' ELSE status END,
+                    photo_token_checkout = COALESCE($5::text, attendance.photo_token_checkout)
+                WHERE id = $6 AND check_in IS NOT NULL AND check_out IS NULL
+                RETURNING *
+            ), saved_photo AS (
+                INSERT INTO attendance_photos (attendance_id, employee_id, photo, token, expires_at, type)
+                SELECT id, employee_id, $7::bytea, $5::text, NOW() + INTERVAL '24 hours', 'check_out'
+                FROM updated WHERE $5::text IS NOT NULL
+                RETURNING id
+            )
+            SELECT updated.*, EXISTS (SELECT 1 FROM saved_photo) AS has_photo FROM updated`,
+            [now, overtime, location, shortDay, token, record.id, token ? buffer : null]
+        ));
+
+        if (!result.rows.length) {
+            return res.status(400).json({ success: false, message: 'Attendance changed. Refresh and check your status.' });
         }
-
-        // Short-day rule: a morning login that ends up working under 3 hours
-        // counts as a half day. Only downgrades present/late - never touches
-        // an already half-day/absent/on-leave row.
-        const inParts = String(checkInTime || '').split(':').map(Number);
-        const outParts = now.split(':').map(Number);
-        const workedMins = (inParts.length >= 2 && !isNaN(inParts[0]))
-            ? (outParts[0] * 60 + outParts[1]) - (inParts[0] * 60 + inParts[1])
-            : 9999;
-        const shortDay = workedMins < 180 &&
-            ['present', 'late'].includes(checkIn.rows[0].status);
-
-        const result = await query(
-            `UPDATE attendance SET check_out = $1, overtime_hours = $2, check_out_location = $3${shortDay ? ", status = 'half-day'" : ''}
-            WHERE employee_id = $4 AND date = $5 AND check_out IS NULL 
-            RETURNING *`,
-            [now, overtime, location, req.user.id, today]
-        );
-
-        let has_photo = false;
-
-        if (req.validatedPhotoBuffer) {
-            const buf = req.validatedPhotoBuffer;
-            if (buf.length <= 2 * 1024 * 1024) {
-                const token = crypto.randomBytes(32).toString('hex');
-                const expiresAt = new Date(Date.now() + 24 * 60 * 60 * 1000).toISOString();
-                await query(
-                    `INSERT INTO attendance_photos (attendance_id, employee_id, photo, token, expires_at, type)
-                    VALUES ($1, $2, $3, $4, $5, 'check_out')`,
-                    [result.rows[0].id, req.user.id, buf, token, expiresAt]
-                );
-                await query(
-                    'UPDATE attendance SET photo_token_checkout = $1 WHERE id = $2',
-                    [token, result.rows[0].id]
-                );
-                result.rows[0].photo_token_checkout = token;
-                has_photo = true;
-            }
-        }
-
-        res.json({ success: true, attendance: result.rows[0], has_photo });
+        const { has_photo, ...attendance } = result.rows[0];
+        res.json({ success: true, attendance, has_photo });
     } catch (error) {
-        res.status(500).json({ success: false, message: 'Server error' });
+        console.error('[Attendance check-out] failed:', error.code || error.name, error.table, error.column, error.constraint);
+        res.status(500).json({ success: false, message: 'Unable to save check-out. Please try again.' });
     }
 });
 

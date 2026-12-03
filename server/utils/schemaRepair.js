@@ -88,10 +88,44 @@ const PROJECT_SETS_ALTER_COLUMNS = {
     deleted_at: 'TIMESTAMP'
 };
 
+const ATTENDANCE_ALTER_COLUMNS = {
+    attendance: {
+        overtime_hours: 'DECIMAL(4,2) DEFAULT 0',
+        check_out_location: 'TEXT',
+        photo_token_checkout: 'TEXT'
+    },
+    attendance_photos: {
+        type: "VARCHAR(20) DEFAULT 'check_in' CHECK (type IN ('check_in', 'check_out'))"
+    }
+};
+
+async function ensureAttendanceColumn(table, column) {
+    const columns = ATTENDANCE_ALTER_COLUMNS[table];
+    if (!columns || !Object.hasOwn(columns, column)) return false;
+    await query(`ALTER TABLE ${table} ADD COLUMN IF NOT EXISTS "${column}" ${columns[column]}`);
+    return true;
+}
+
 // Tables added in later releases. A live database that predates them fails with
 // 42P01 ("relation does not exist"); the DDL below is fully idempotent and only
 // ever creates what is missing - existing rows are never touched.
 const ENSURE_TABLE_DDL = {
+    attendance_photos: [
+        `CREATE TABLE IF NOT EXISTS attendance_photos (
+            id SERIAL PRIMARY KEY,
+            attendance_id INT NOT NULL REFERENCES attendance(id) ON DELETE CASCADE,
+            employee_id INT NOT NULL REFERENCES employees(id) ON DELETE CASCADE,
+            photo BYTEA NOT NULL,
+            token TEXT NOT NULL UNIQUE,
+            viewed INTEGER DEFAULT 0,
+            viewed_at TIMESTAMP,
+            expires_at TIMESTAMP NOT NULL,
+            type VARCHAR(20) DEFAULT 'check_in' CHECK (type IN ('check_in', 'check_out')),
+            created_at TIMESTAMP DEFAULT NOW()
+        )`,
+        'CREATE INDEX IF NOT EXISTS idx_attendance_photos_token ON attendance_photos(token)',
+        'CREATE INDEX IF NOT EXISTS idx_attendance_photos_expires ON attendance_photos(expires_at)'
+    ],
     audit_logs: [
         `CREATE TABLE IF NOT EXISTS audit_logs (
             id SERIAL PRIMARY KEY,
@@ -254,7 +288,10 @@ function missingColumnInfo(error) {
     // Try quoted format first: column "x" [of relation "y"]
     let m = /column "([a-z0-9_]+)"(?:\s+of\s+relation\s+"([a-z0-9_]+)")?\s+does not exist/i.exec(msg);
     // Try unquoted format: column x.y does not exist
-    if (!m) m = /column\s+([a-z0-9_]+)\.([a-z0-9_]+)\s+does not exist/i.exec(msg);
+    if (!m) {
+        const qualified = /column\s+([a-z0-9_]+)\.([a-z0-9_]+)\s+does not exist/i.exec(msg);
+        if (qualified) return { column: qualified[2], table: qualified[1] };
+    }
     // Try simple unquoted: column x does not exist
     if (!m) m = /column\s+([a-z0-9_]+)\s+does not exist/i.exec(msg);
     const column = (m && m[1]) || (error && error.column) || null;
@@ -356,6 +393,8 @@ async function runWithSchemaRepair(fn) {
                         healed = miss.column && await ensureProjectModuleColumn(table === 'dwc' ? 'daily_work_counts' : table === 'pe' ? 'project_employees' : table, miss.column);
                     } else if (table === 'employees' || table === 'e') {
                         healed = miss.column && await ensureEmployeeColumn(miss.column);
+                    } else if (table === 'attendance' || table === 'attendance_photos') {
+                        healed = miss.column && await ensureAttendanceColumn(table, miss.column);
                     } else if (table === 'announcements' || table === 'a') {
                         healed = miss.column && await ensureAnnouncementsColumn(miss.column);
                     }
