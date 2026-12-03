@@ -1,4 +1,4 @@
-﻿// Dashboard JavaScript for Gensar HRMS
+// Dashboard JavaScript for Gensar HRMS
 
 // Toggle sidebar
 function toggleSidebar() {
@@ -689,4 +689,22 @@ function initAdminMobile() {
     adminStampTableLabels();
     const mo = new MutationObserver(adminTableRescan);
     mo.observe(document.body, { childList: true, subtree: true });
+}
+
+// Keep attendance actions available when today's endpoint is temporarily unavailable.
+async function getTodayAttendance() {
+    const today = await apiCall('/attendance/today');
+    if (today?.success || (today === null && !localStorage.getItem('token'))) return today;
+
+    const parts = new Intl.DateTimeFormat('en', {
+        timeZone: 'Asia/Kolkata', year: 'numeric', month: '2-digit', day: '2-digit'
+    }).formatToParts(new Date());
+    const date = Object.fromEntries(parts.map(part => [part.type, part.value]));
+    const history = await apiCall(`/attendance/my?month=${date.month}&year=${date.year}`);
+    if (!history?.success) return history;
+    const dateKey = `${date.year}-${date.month}-${date.day}`;
+    return {
+        success: true,
+        attendance: history.attendance?.find(record => record.date?.slice(0, 10) === dateKey) || null
+    };
 }

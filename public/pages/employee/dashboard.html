@@ -130,7 +130,7 @@
                         <div class="clock-display" id="liveClock">--:--:--</div>
                         <div class="clock-date" id="liveDate"></div>
                     </div>
-                    <div id="attendanceInfo" style="margin-bottom:8px;"></div>
+                    <div id="attendanceInfo" role="status" style="margin-bottom:8px;"></div>
                     <div class="work-duration" id="workDuration" style="display:none;"></div>
                     <div class="checkin-buttons">
                         <button class="btn btn-success btn-lg" id="checkInBtn" onclick="handleCheckIn()" style="display:none;"><i class="fas fa-sign-in-alt"></i> Check In</button>
@@ -266,7 +266,7 @@
     </div>
 
     <script src="../../js/auth.js"></script>
-    <script src="../../js/dashboard.js"></script>
+    <script src="../../js/dashboard.js?v=attendance-status-2"></script>
     <script src="../../js/tickets.js"></script>
     <script defer src="https://cdn.jsdelivr.net/npm/@tensorflow/tfjs@4.22.0/dist/tf.min.js"></script>
     <script defer src="https://cdn.jsdelivr.net/npm/@tensorflow-models/face-detection@1.0.3/dist/face-detection.min.js"></script>
@@ -352,65 +352,74 @@
             }
         }
 
+        let attendanceLoaded = false;
+
         async function loadAttendanceStatus() {
-            const data = await apiCall('/attendance/today');
-            if (data && data.success) {
-                todayAttendance = data.attendance;
-                if (todayAttendance?.check_in) {
-                    document.getElementById('statusCheckIn').textContent = todayAttendance.check_in || '--';
-                    document.getElementById('statusCheckOut').textContent = todayAttendance.check_out || '--';
-                    const loc = todayAttendance.check_in_location || '';
-                    document.getElementById('statusLocation').textContent = loc || '--';
-                    if (loc) {
-                        const el = document.getElementById('statusLocation');
-                        if (loc.includes(',')) {
-                            const [lat, lon] = loc.split(',');
-                            el.innerHTML = '<a href="https://www.google.com/maps?q=' + encodeURIComponent(lat.trim() + ',' + lon.trim()) + '" target="_blank" rel="noopener" style="color:var(--primary);text-decoration:none;"><i class="fas fa-map-marker-alt"></i> View on Map</a>';
-                        } else {
-                            el.textContent = loc;
-                        }
-                    }
-                    const totalBreakSecs = getTotalBreakSeconds(todayAttendance, new Date());
-                    if (todayAttendance.break_start && !todayAttendance.break_end) {
-                        document.getElementById('statusBreakStart').textContent = todayAttendance.break_start;
-                        document.getElementById('statusBreakEnd').textContent = 'Running...';
-                    } else if (totalBreakSecs > 0) {
-                        document.getElementById('statusBreakStart').textContent = 'Taken';
-                        document.getElementById('statusBreakEnd').textContent = String(Math.floor(totalBreakSecs/3600)).padStart(2,'0') + ':' + String(Math.floor((totalBreakSecs%3600)/60)).padStart(2,'0');
+            const data = await getTodayAttendance();
+            if (data?.success) {
+                renderAttendanceStatus(data.attendance);
+            } else if (!attendanceLoaded) {
+                document.getElementById('checkInBtn').style.display = 'inline-flex';
+                document.getElementById('checkOutBtn').style.display = 'inline-flex';
+                document.getElementById('attendanceInfo').textContent = 'Attendance status is temporarily unavailable. You can still submit a check-in or check-out.';
+            }
+        }
+
+        function renderAttendanceStatus(record) {
+            attendanceLoaded = true;
+            todayAttendance = record;
+            if (todayAttendance?.check_in) {
+                document.getElementById('statusCheckIn').textContent = todayAttendance.check_in || '--';
+                document.getElementById('statusCheckOut').textContent = todayAttendance.check_out || '--';
+                const loc = todayAttendance.check_in_location || '';
+                document.getElementById('statusLocation').textContent = loc || '--';
+                if (loc) {
+                    const el = document.getElementById('statusLocation');
+                    if (loc.includes(',')) {
+                        const [lat, lon] = loc.split(',');
+                        el.innerHTML = '<a href="https://www.google.com/maps?q=' + encodeURIComponent(lat.trim() + ',' + lon.trim()) + '" target="_blank" rel="noopener" style="color:var(--primary);text-decoration:none;"><i class="fas fa-map-marker-alt"></i> View on Map</a>';
                     } else {
-                        document.getElementById('statusBreakStart').textContent = '--';
-                        document.getElementById('statusBreakEnd').textContent = '--';
+                        el.textContent = loc;
                     }
-                    document.getElementById('statusBadge').innerHTML = '<span class="badge badge-' + getStatusBadge(todayAttendance.status) + '">' + escapeHtml(getStatusText(todayAttendance.status)) + '</span>';
-                    document.getElementById('statusOvertime').textContent = formatHours(todayAttendance.overtime_hours);
-                    const onBreak = todayAttendance.break_start && !todayAttendance.break_end;
-                    if (!todayAttendance.check_out) {
-                        document.getElementById('checkInBtn').style.display = 'none';
-                        document.getElementById('checkOutBtn').style.display = onBreak ? 'none' : 'inline-flex';
-                        document.getElementById('breakStartBtn').style.display = onBreak ? 'none' : 'inline-flex';
-                        document.getElementById('breakEndBtn').style.display = onBreak ? 'inline-flex' : 'none';
-                        document.getElementById('breakDuration').style.display = onBreak ? 'block' : 'none';
-                        document.getElementById('attendanceInfo').innerHTML = '<p style="color:var(--secondary);font-weight:500;"><i class="fas fa-check-circle"></i> Checked in at ' + escapeHtml(todayAttendance.check_in) + '</p>';
-                        updateClock();
-                    } else {
-                        document.getElementById('checkInBtn').style.display = 'none';
-                        document.getElementById('checkOutBtn').style.display = 'none';
-                        document.getElementById('breakStartBtn').style.display = 'none';
-                        document.getElementById('breakEndBtn').style.display = 'none';
-                        document.getElementById('attendanceInfo').innerHTML = '<p style="color:var(--info);font-weight:500;"><i class="fas fa-check-double"></i> Day completed</p>';
-                        document.getElementById('workDuration').style.display = 'none';
-                    }
+                }
+                const totalBreakSecs = getTotalBreakSeconds(todayAttendance, new Date());
+                if (todayAttendance.break_start && !todayAttendance.break_end) {
+                    document.getElementById('statusBreakStart').textContent = todayAttendance.break_start;
+                    document.getElementById('statusBreakEnd').textContent = 'Running...';
+                } else if (totalBreakSecs > 0) {
+                    document.getElementById('statusBreakStart').textContent = 'Taken';
+                    document.getElementById('statusBreakEnd').textContent = String(Math.floor(totalBreakSecs/3600)).padStart(2,'0') + ':' + String(Math.floor((totalBreakSecs%3600)/60)).padStart(2,'0');
                 } else {
-                    document.getElementById('checkInBtn').style.display = 'inline-flex';
+                    document.getElementById('statusBreakStart').textContent = '--';
+                    document.getElementById('statusBreakEnd').textContent = '--';
+                }
+                document.getElementById('statusBadge').innerHTML = '<span class="badge badge-' + getStatusBadge(todayAttendance.status) + '">' + escapeHtml(getStatusText(todayAttendance.status)) + '</span>';
+                document.getElementById('statusOvertime').textContent = formatHours(todayAttendance.overtime_hours);
+                const onBreak = todayAttendance.break_start && !todayAttendance.break_end;
+                if (!todayAttendance.check_out) {
+                    document.getElementById('checkInBtn').style.display = 'none';
+                    document.getElementById('checkOutBtn').style.display = onBreak ? 'none' : 'inline-flex';
+                    document.getElementById('breakStartBtn').style.display = onBreak ? 'none' : 'inline-flex';
+                    document.getElementById('breakEndBtn').style.display = onBreak ? 'inline-flex' : 'none';
+                    document.getElementById('breakDuration').style.display = onBreak ? 'block' : 'none';
+                    document.getElementById('attendanceInfo').innerHTML = '<p style="color:var(--secondary);font-weight:500;"><i class="fas fa-check-circle"></i> Checked in at ' + escapeHtml(todayAttendance.check_in) + '</p>';
+                    updateClock();
+                } else {
+                    document.getElementById('checkInBtn').style.display = 'none';
                     document.getElementById('checkOutBtn').style.display = 'none';
                     document.getElementById('breakStartBtn').style.display = 'none';
                     document.getElementById('breakEndBtn').style.display = 'none';
-                    document.getElementById('breakDuration').style.display = 'none';
-                    document.getElementById('attendanceInfo').innerHTML = '<p style="color:var(--text-secondary);">Not checked in yet</p>';
-                    document.getElementById('statusBadge').innerHTML = '<span class="badge badge-secondary">Not Started</span>';
+                    document.getElementById('attendanceInfo').innerHTML = '<p style="color:var(--info);font-weight:500;"><i class="fas fa-check-double"></i> Day completed</p>';
+                    document.getElementById('workDuration').style.display = 'none';
                 }
             } else {
-                document.getElementById('attendanceInfo').textContent = 'Unable to refresh attendance. Reload the page to try again.';
+                document.getElementById('checkInBtn').style.display = 'inline-flex';
+                document.getElementById('checkOutBtn').style.display = 'none';
+                document.getElementById('breakStartBtn').style.display = 'none';
+                document.getElementById('breakEndBtn').style.display = 'none';
+                document.getElementById('breakDuration').style.display = 'none';
+                document.getElementById('attendanceInfo').innerHTML = '<p style="color:var(--text-secondary);">Not checked in yet</p>';
+                document.getElementById('statusBadge').innerHTML = '<span class="badge badge-secondary">Not Started</span>';
             }
         }
 
@@ -612,7 +621,8 @@
                 } else {
                     showToast(msg + (data.has_photo ? ' Selfie verified.' : ''), 'success');
                 }
-                await loadAttendanceStatus();
+                if (data.attendance) renderAttendanceStatus(data.attendance);
+                else await loadAttendanceStatus();
             } else {
                 showToast(data?.message || 'Check-in failed', 'error');
                 await loadAttendanceStatus();
@@ -636,7 +646,8 @@
             const data = await apiCall('/attendance/check-out', 'POST', { location: location || '', photo });
             if (data && data.success) {
                 showToast('Checked out successfully!' + (data.has_photo ? ' Selfie verified.' : ''), 'success');
-                await loadAttendanceStatus();
+                if (data.attendance) renderAttendanceStatus(data.attendance);
+                else await loadAttendanceStatus();
             } else {
                 showToast(data?.message || 'Check-out failed', 'error');
                 await loadAttendanceStatus();

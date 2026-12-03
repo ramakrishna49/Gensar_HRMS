@@ -175,7 +175,7 @@
     </style>
 
     <script src="../../js/auth.js"></script>
-    <script src="../../js/dashboard.js"></script>
+    <script src="../../js/dashboard.js?v=attendance-status-2"></script>
     <script src="../../js/tickets.js"></script>
 
     <script defer src="https://cdn.jsdelivr.net/npm/@tensorflow/tfjs@4.22.0/dist/tf.min.js"></script>
@@ -570,10 +570,12 @@
             btnCheckOut.style.display = 'none';
             if (!capturedBase64) return;
             const photo = capturedBase64;
-            const data = await apiCall('/attendance/today');
+            const data = await getTodayAttendance();
             if (capturedBase64 !== photo) return;
             if (!data?.success) {
-                showMsg('Unable to load today’s attendance. Retake the selfie to try again.', 'danger');
+                btnCheckIn.style.display = 'block';
+                btnCheckOut.style.display = 'block';
+                showMsg('Attendance status is temporarily unavailable. You can still submit this selfie.', 'info');
             } else if (data.attendance?.check_out) {
                 showMsg('Already checked out today.', 'info');
             } else if (data.attendance?.check_in) {
