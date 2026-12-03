@@ -444,17 +444,38 @@ router.post('/mark-absent', verifyToken, isManager, async (req, res) => {
     }
 });
 
+function employeeAttendance(record) {
+    const { id, employee_id, date, check_in, check_out, status, created_at, remarks,
+        overtime_hours, break_start, break_end, break_log, check_in_location, check_out_location,
+        has_photo_checkin, has_photo_checkout } = record;
+    return { id, employee_id, date, check_in, check_out, status, created_at, remarks,
+        overtime_hours, break_start, break_end, break_log, check_in_location, check_out_location,
+        has_photo_checkin, has_photo_checkout };
+}
+
+router.get('/today', verifyToken, async (req, res) => {
+    try {
+        const result = await query(
+            'SELECT * FROM attendance WHERE employee_id = $1 AND date = $2',
+            [req.user.id, istDateString()]
+        );
+        const record = result.rows[0];
+        res.json({ success: true, attendance: record ? employeeAttendance(record) : null });
+    } catch (error) {
+        console.error('[Attendance today] failed:', error.code || error.name);
+        res.status(500).json({ success: false, message: 'Unable to load today’s attendance. Refresh and try again.' });
+    }
+});
+
 router.get('/my', verifyToken, async (req, res) => {
     try {
         const { month, year } = req.query;
-        let sqlQuery = `SELECT a.id, a.employee_id, a.date, a.check_in, a.check_out, a.status,
-                a.overtime_hours, a.remarks, a.created_at, a.break_start, a.break_end, a.break_log,
-                a.check_in_location, a.check_out_location,
+        let sqlQuery = `SELECT a.*,
                 CASE WHEN apci.id IS NOT NULL THEN 1 ELSE 0 END as has_photo_checkin,
                 CASE WHEN apco.id IS NOT NULL THEN 1 ELSE 0 END as has_photo_checkout
             FROM attendance a
-            LEFT JOIN attendance_photos apci ON apci.token = a.photo_token
-            LEFT JOIN attendance_photos apco ON apco.token = a.photo_token_checkout
+            LEFT JOIN attendance_photos apci ON apci.token = (to_jsonb(a) ->> 'photo_token')
+            LEFT JOIN attendance_photos apco ON apco.token = (to_jsonb(a) ->> 'photo_token_checkout')
             WHERE a.employee_id = $1`;
         const params = [req.user.id];
         
@@ -464,8 +485,8 @@ router.get('/my', verifyToken, async (req, res) => {
         }
         
         sqlQuery += ' ORDER BY a.date DESC';
-        const result = await query(sqlQuery, params);
-        res.json({ success: true, attendance: result.rows });
+        const result = await runWithSchemaRepair(() => query(sqlQuery, params));
+        res.json({ success: true, attendance: result.rows.map(employeeAttendance) });
     } catch (error) {
         res.status(500).json({ success: false, message: 'Server error' });
     }

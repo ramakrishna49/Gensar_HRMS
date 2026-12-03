@@ -546,8 +546,7 @@
                 AttendanceFaceCapture.showFrame(canvasElem, result.frame);
                 btnCapture.style.display = 'none';
                 btnRetake.style.display = 'inline-block';
-                btnCheckIn.style.display = result.photo ? 'block' : 'none';
-                btnCheckOut.style.display = result.photo ? 'block' : 'none';
+                await showAvailableAttendanceAction();
             } catch (error) {
                 showMsg('Face detection is unavailable. Please try again.', 'danger');
             } finally {
@@ -565,6 +564,24 @@
             videoElem.style.display = 'block';
             startLiveFaceScan();
         };
+
+        async function showAvailableAttendanceAction() {
+            btnCheckIn.style.display = 'none';
+            btnCheckOut.style.display = 'none';
+            if (!capturedBase64) return;
+            const photo = capturedBase64;
+            const data = await apiCall('/attendance/today');
+            if (capturedBase64 !== photo) return;
+            if (!data?.success) {
+                showMsg('Unable to load today’s attendance. Retake the selfie to try again.', 'danger');
+            } else if (data.attendance?.check_out) {
+                showMsg('Already checked out today.', 'info');
+            } else if (data.attendance?.check_in) {
+                btnCheckOut.style.display = 'block';
+            } else {
+                btnCheckIn.style.display = 'block';
+            }
+        }
 
         async function getLocationPromise() {
             return new Promise((resolve, reject) => {
@@ -607,6 +624,7 @@
                     loadData();
                 } else {
                     showMsg(res.message || 'Failed. Please try again.', 'danger');
+                    await showAvailableAttendanceAction();
                 }
             } catch (e) {
                 showMsg('Network error. Please try again.', 'danger');

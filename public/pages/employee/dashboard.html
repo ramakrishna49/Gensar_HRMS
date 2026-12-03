@@ -133,7 +133,7 @@
                     <div id="attendanceInfo" style="margin-bottom:8px;"></div>
                     <div class="work-duration" id="workDuration" style="display:none;"></div>
                     <div class="checkin-buttons">
-                        <button class="btn btn-success btn-lg" id="checkInBtn" onclick="handleCheckIn()"><i class="fas fa-sign-in-alt"></i> Check In</button>
+                        <button class="btn btn-success btn-lg" id="checkInBtn" onclick="handleCheckIn()" style="display:none;"><i class="fas fa-sign-in-alt"></i> Check In</button>
                         <button class="btn btn-danger btn-lg" id="checkOutBtn" onclick="handleCheckOut()" style="display:none;"><i class="fas fa-sign-out-alt"></i> Check Out</button>
                         <button class="btn-break" id="breakStartBtn" onclick="handleBreakStart()" style="display:none;"><i class="fas fa-mug-hot"></i> Start Break</button>
                         <button class="btn-break" id="breakEndBtn" onclick="handleBreakEnd()" style="display:none;"><i class="fas fa-redo"></i> End Break</button>
@@ -353,15 +353,10 @@
         }
 
         async function loadAttendanceStatus() {
-            const now = new Date();
-            const data = await apiCall(`/attendance/my?month=${now.getMonth()+1}&year=${now.getFullYear()}`);
+            const data = await apiCall('/attendance/today');
             if (data && data.success) {
-                const today = new Date().toLocaleDateString('en-CA', { timeZone: 'Asia/Kolkata' });
-                todayAttendance = data.attendance?.find(a => {
-                    const adate = a.date ? a.date.split('T')[0] : '';
-                    return adate === today;
-                });
-                if (todayAttendance) {
+                todayAttendance = data.attendance;
+                if (todayAttendance?.check_in) {
                     document.getElementById('statusCheckIn').textContent = todayAttendance.check_in || '--';
                     document.getElementById('statusCheckOut').textContent = todayAttendance.check_out || '--';
                     const loc = todayAttendance.check_in_location || '';
@@ -414,6 +409,8 @@
                     document.getElementById('attendanceInfo').innerHTML = '<p style="color:var(--text-secondary);">Not checked in yet</p>';
                     document.getElementById('statusBadge').innerHTML = '<span class="badge badge-secondary">Not Started</span>';
                 }
+            } else {
+                document.getElementById('attendanceInfo').textContent = 'Unable to refresh attendance. Reload the page to try again.';
             }
         }
 
@@ -615,10 +612,10 @@
                 } else {
                     showToast(msg + (data.has_photo ? ' Selfie verified.' : ''), 'success');
                 }
-                todayAttendance = null;
                 await loadAttendanceStatus();
             } else {
                 showToast(data?.message || 'Check-in failed', 'error');
+                await loadAttendanceStatus();
             }
             btn.innerHTML = '<i class="fas fa-sign-in-alt"></i> Check In';
             btn.disabled = false;
@@ -639,10 +636,10 @@
             const data = await apiCall('/attendance/check-out', 'POST', { location: location || '', photo });
             if (data && data.success) {
                 showToast('Checked out successfully!' + (data.has_photo ? ' Selfie verified.' : ''), 'success');
-                todayAttendance = null;
                 await loadAttendanceStatus();
             } else {
                 showToast(data?.message || 'Check-out failed', 'error');
+                await loadAttendanceStatus();
             }
             btn.innerHTML = '<i class="fas fa-sign-out-alt"></i> Check Out';
             btn.disabled = false;
@@ -655,7 +652,6 @@
             const data = await apiCall('/attendance/break-start', 'POST');
             if (data && data.success) {
                 showToast('Break started!', 'success');
-                todayAttendance = null;
                 await loadAttendanceStatus();
             } else {
                 showToast(data?.message || 'Failed to start break', 'error');
@@ -671,7 +667,6 @@
             const data = await apiCall('/attendance/break-end', 'POST');
             if (data && data.success) {
                 showToast('Break ended!', 'success');
-                todayAttendance = null;
                 await loadAttendanceStatus();
             } else {
                 showToast(data?.message || 'Failed to end break', 'error');
