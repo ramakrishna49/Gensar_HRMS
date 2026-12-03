@@ -180,7 +180,7 @@
 
     <script defer src="https://cdn.jsdelivr.net/npm/@tensorflow/tfjs@4.22.0/dist/tf.min.js"></script>
     <script defer src="https://cdn.jsdelivr.net/npm/@tensorflow-models/face-detection@1.0.3/dist/face-detection.min.js"></script>
-    <script src="/js/attendance-face-capture.js?v=2"></script>
+    <script src="/js/attendance-face-capture.js?v=3"></script>
 
     <script>
         const dayNames = ['Sunday','Monday','Tuesday','Wednesday','Thursday','Friday','Saturday'];
@@ -512,7 +512,7 @@
                 });
                 videoElem.srcObject = camStream;
                 videoElem.style.display = 'block';
-                stopFacePreview = AttendanceFaceCapture.watch(videoElem, faceOverlay, showLiveFaceStatus);
+                startLiveFaceScan();
                 btnStart.style.display = 'none';
                 btnCapture.style.display = 'inline-block';
             } catch (error) {
@@ -522,6 +522,11 @@
                 btnStart.disabled = false;
             }
         };
+
+        function startLiveFaceScan() {
+            showMsg('Scanning for faces…', 'info');
+            stopFacePreview = AttendanceFaceCapture.watch(videoElem, faceOverlay, showLiveFaceStatus);
+        }
 
         function showLiveFaceStatus(count) {
             if (btnCapture.disabled) return;
@@ -558,8 +563,7 @@
             btnCheckIn.style.display = 'none';
             btnCheckOut.style.display = 'none';
             videoElem.style.display = 'block';
-            stopFacePreview = AttendanceFaceCapture.watch(videoElem, faceOverlay, showLiveFaceStatus);
-            showMsg('');
+            startLiveFaceScan();
         };
 
         async function getLocationPromise() {

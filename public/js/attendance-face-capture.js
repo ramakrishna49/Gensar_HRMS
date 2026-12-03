@@ -117,8 +117,12 @@
             animation = requestAnimationFrame(animate);
         }
 
+        function frameReady() {
+            return video.readyState >= 2 && video.videoWidth > 0 && video.videoHeight > 0;
+        }
+
         async function update() {
-            if (video.readyState >= 2 && video.videoWidth && video.videoHeight) {
+            if (frameReady()) {
                 try {
                     drawVideoFrame(video, frame, mirror);
                     const faces = await detect(frame);
@@ -129,16 +133,35 @@
                         onFaceCount(faces.length);
                     }
                 } catch (error) {
-                    // Capture reports detector errors and permits a retry.
+                    if (!active) return;
+                    cancelAnimationFrame(animation);
+                    displayedBox = null;
+                    overlay.getContext('2d').clearRect(0, 0, overlay.width, overlay.height);
+                    if (previousCount !== null) {
+                        previousCount = null;
+                        onFaceCount(null);
+                    }
+                    timer = setTimeout(update, 1000);
                     return;
                 }
             }
             if (active) timer = setTimeout(update, 120);
         }
 
-        update();
+        function startWhenReady() {
+            if (!active || !frameReady()) return;
+            video.removeEventListener('loadeddata', startWhenReady);
+            video.removeEventListener('playing', startWhenReady);
+            update();
+        }
+
+        video.addEventListener('loadeddata', startWhenReady);
+        video.addEventListener('playing', startWhenReady);
+        startWhenReady();
         return () => {
             active = false;
+            video.removeEventListener('loadeddata', startWhenReady);
+            video.removeEventListener('playing', startWhenReady);
             clearTimeout(timer);
             cancelAnimationFrame(animation);
             overlay.getContext('2d').clearRect(0, 0, overlay.width, overlay.height);
@@ -171,6 +194,7 @@
     }
 
     function liveMessage(count) {
+        if (count === null) return 'Face scan interrupted. Retrying…';
         if (count === 1) return 'Face is recognized.';
         if (count > 1) return 'More than 1 face recognized.';
         return 'Face is not recognized.';
