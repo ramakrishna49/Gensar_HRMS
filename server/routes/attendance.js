@@ -3,6 +3,7 @@ const router = express.Router();
 const crypto = require('crypto');
 const { query } = require('../config/database');
 const { verifyToken, isAdmin, isManager } = require('../middleware/auth');
+const { validateFacePhoto } = require('../middleware/faceValidate');
 const { istDateString, istTimeString, istMonth, istYear } = require('../utils/date');
 const {
     resolveCheckIn,
@@ -17,7 +18,7 @@ const {
 const { buildReportWorkbook, sendWorkbook } = require('../utils/excel');
 const { logAudit } = require('../utils/audit');
 
-router.post('/check-in', verifyToken, async (req, res) => {
+router.post('/check-in', verifyToken, validateFacePhoto, async (req, res) => {
     try {
         if (req.user.role === 'admin') {
             return res.status(400).json({ success: false, message: 'Attendance is not tracked for admin accounts' });
@@ -28,10 +29,11 @@ router.post('/check-in', verifyToken, async (req, res) => {
 
         // Selfie + location are mandatory: a check-in missing either is rejected
         // so every attendance record stays verifiable.
-        if (!(req.body.photo || '').startsWith('data:image/') || !location.trim()) {
+        // Face presence / blank check is already done by validateFacePhoto middleware.
+        if (!location.trim()) {
             return res.status(400).json({
                 success: false,
-                message: 'Selfie and location are mandatory to check in. Allow camera and location access, then try again.'
+                message: 'Location is mandatory to check in. Allow location access, then try again.'
             });
         }
 
@@ -87,26 +89,22 @@ router.post('/check-in', verifyToken, async (req, res) => {
         const attendance = result.rows[0];
         let has_photo = false;
 
-        if (req.body.photo) {
-            const photoData = req.body.photo;
-            const m = photoData.match(/^data:image\/(jpeg|png|webp);base64,(.+)$/i);
-            if (m) {
-                const buf = Buffer.from(m[2], 'base64');
-                if (buf.length <= 2 * 1024 * 1024) {
-                    const token = crypto.randomBytes(32).toString('hex');
-                    const expiresAt = new Date(Date.now() + 24 * 60 * 60 * 1000).toISOString();
-                    await query(
-                        `INSERT INTO attendance_photos (attendance_id, employee_id, photo, token, expires_at, type)
-                        VALUES ($1, $2, $3, $4, $5, 'check_in')`,
-                        [attendance.id, req.user.id, buf, token, expiresAt]
-                    );
-                    await query(
-                        'UPDATE attendance SET photo_token = $1 WHERE id = $2',
-                        [token, attendance.id]
-                    );
-                    attendance.photo_token = token;
-                    has_photo = true;
-                }
+        if (req.validatedPhotoBuffer) {
+            const buf = req.validatedPhotoBuffer;
+            if (buf.length <= 2 * 1024 * 1024) {
+                const token = crypto.randomBytes(32).toString('hex');
+                const expiresAt = new Date(Date.now() + 24 * 60 * 60 * 1000).toISOString();
+                await query(
+                    `INSERT INTO attendance_photos (attendance_id, employee_id, photo, token, expires_at, type)
+                    VALUES ($1, $2, $3, $4, $5, 'check_in')`,
+                    [attendance.id, req.user.id, buf, token, expiresAt]
+                );
+                await query(
+                    'UPDATE attendance SET photo_token = $1 WHERE id = $2',
+                    [token, attendance.id]
+                );
+                attendance.photo_token = token;
+                has_photo = true;
             }
         }
 
@@ -126,7 +124,7 @@ router.post('/check-in', verifyToken, async (req, res) => {
     }
 });
 
-router.post('/check-out', verifyToken, async (req, res) => {
+router.post('/check-out', verifyToken, validateFacePhoto, async (req, res) => {
     try {
         if (req.user.role === 'admin') {
             return res.status(400).json({ success: false, message: 'Attendance is not tracked for admin accounts' });
@@ -136,10 +134,11 @@ router.post('/check-out', verifyToken, async (req, res) => {
         const location = req.body.location || '';
 
         // Selfie + location are mandatory on check-out as well.
-        if (!(req.body.photo || '').startsWith('data:image/') || !location.trim()) {
+        // Face presence / blank check is already done by validateFacePhoto middleware.
+        if (!location.trim()) {
             return res.status(400).json({
                 success: false,
-                message: 'Selfie and location are mandatory to check out. Allow camera and location access, then try again.'
+                message: 'Location is mandatory to check out. Allow location access, then try again.'
             });
         }
 
@@ -186,26 +185,22 @@ router.post('/check-out', verifyToken, async (req, res) => {
 
         let has_photo = false;
 
-        if (req.body.photo) {
-            const photoData = req.body.photo;
-            const m = photoData.match(/^data:image\/(jpeg|png|webp);base64,(.+)$/i);
-            if (m) {
-                const buf = Buffer.from(m[2], 'base64');
-                if (buf.length <= 2 * 1024 * 1024) {
-                    const token = crypto.randomBytes(32).toString('hex');
-                    const expiresAt = new Date(Date.now() + 24 * 60 * 60 * 1000).toISOString();
-                    await query(
-                        `INSERT INTO attendance_photos (attendance_id, employee_id, photo, token, expires_at, type)
-                        VALUES ($1, $2, $3, $4, $5, 'check_out')`,
-                        [result.rows[0].id, req.user.id, buf, token, expiresAt]
-                    );
-                    await query(
-                        'UPDATE attendance SET photo_token_checkout = $1 WHERE id = $2',
-                        [token, result.rows[0].id]
-                    );
-                    result.rows[0].photo_token_checkout = token;
-                    has_photo = true;
-                }
+        if (req.validatedPhotoBuffer) {
+            const buf = req.validatedPhotoBuffer;
+            if (buf.length <= 2 * 1024 * 1024) {
+                const token = crypto.randomBytes(32).toString('hex');
+                const expiresAt = new Date(Date.now() + 24 * 60 * 60 * 1000).toISOString();
+                await query(
+                    `INSERT INTO attendance_photos (attendance_id, employee_id, photo, token, expires_at, type)
+                    VALUES ($1, $2, $3, $4, $5, 'check_out')`,
+                    [result.rows[0].id, req.user.id, buf, token, expiresAt]
+                );
+                await query(
+                    'UPDATE attendance SET photo_token_checkout = $1 WHERE id = $2',
+                    [token, result.rows[0].id]
+                );
+                result.rows[0].photo_token_checkout = token;
+                has_photo = true;
             }
         }
 

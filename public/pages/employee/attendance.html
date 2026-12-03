@@ -68,6 +68,38 @@
         </header>
 
         <div class="page-body">
+            <!-- Check-In / Check-Out Panel with Face Detection -->
+            <div class="card slide-up stagger-1" style="margin-bottom:20px;">
+                <h3 style="font-weight:600;margin-bottom:12px;display:flex;align-items:center;gap:8px;">
+                    <i class="fas fa-camera" style="color:var(--primary);"></i> Check-In / Check-Out Selfie
+                </h3>
+
+                <div style="display:flex;gap:12px;align-items:flex-start;flex-wrap:wrap;">
+                    <div style="flex:0 0 260px;display:flex;flex-direction:column;gap:8px;">
+                        <video id="camVideo" width="260" height="195" style="border-radius:8px;border:2px solid var(--border);background:#000;display;"></video>
+                        <canvas id="camCanvas" width="260" height="195" style="border-radius:8px;border:2px dashed var(--border);background:#fafafa;display:none;"></canvas>
+                    </div>
+
+                    <div style="flex:1;min-width:240px;display:flex;flex-direction:column;gap:8px;">
+                        <button class="btn btn-primary" id="btnStartCam"><i class="fas fa-video"></i> Start Camera</button>
+                        <button class="btn btn-success" id="btnCapture" style="display:none;"><i class="fas fa-camera-retro"></i> Capture Photo</button>
+                        <button class="btn btn-secondary" id="btnRetake" style="display:none;"><i class="fas fa-undo"></i> Retake</button>
+                        <div class="face-status" id="faceStatus" style="padding:8px;border-radius:6px;font-size:0.85rem;font-weight:600;text-align:center;display:none;">
+                            <span id="faceStatusIcon">🔍</span> <span id="faceStatusText">Initializing camera...</span>
+                        </div>
+                        <div class="face-box" id="faceBox" style="width:260px;height:195px;position:absolute;top:0;left:0;pointer-events:none;border-radius:8px;display:none;">
+                            <div class="face-box-inner" style="position:absolute;top:0;left:0;width:100%;height:100%;border:2px solid transparent;transition:border-color 0.15s;"></div>
+                        </div>
+                        <button class="btn btn-success" id="btnCheckIn" style="display:none;width:100%;"><i class="fas fa-sign-in-alt"></i> Check-In</button>
+                        <button class="btn btn-danger" id="btnCheckOut" style="display:none;width:100%;"><i class="fas fa-sign-out-alt"></i> Check-Out</button>
+                    </div>
+                </div>
+
+                <input type="hidden" id="capturedPhoto" />
+                <div id="camError" style="color:var(--danger);font-size:0.85rem;margin-top:8px;display:none;"></div>
+                <div id="checkinMsg" style="margin-top:12px;min-height:30px;"></div>
+            </div>
+
             <div class="card slide-up stagger-2">
                 <div style="display:flex;justify-content:space-between;align-items:center;flex-wrap:wrap;gap:12px;margin-bottom:20px;">
                     <h3 style="font-weight:600;"><i class="fas fa-history" style="color:var(--info);margin-right:8px;"></i>Attendance History</h3>
@@ -88,7 +120,6 @@
                 <div id="monthlyContainer" style="display:none;"></div>
             </div>
         </div>
-    </main>
 
     <style>
         .calendar-grid { display: grid; grid-template-columns: repeat(7, 1fr); gap: 6px; }
@@ -111,7 +142,7 @@
             .cal-times { gap: 5px; }
             .cal-times .cf { display: none; }
             .cal-times .cs { display: inline; }
-            .cal-times .to { display: none; } /* phone cells: In time is enough */
+            .cal-times .to { display: none; }
         }
         .cal-cell.today { outline: 2px solid var(--primary); outline-offset: -1px; }
         .cal-cell.weekoff { background: var(--bg-light); }
@@ -143,14 +174,48 @@
             .att-stats-grid { grid-template-columns: repeat(3, 1fr); gap: 6px; }
             .att-stats-grid .stat-card { padding: 8px 6px; }
             .att-stats-grid .stat-info h3 { font-size: 0.95rem; }
-            .att-stats-grid .stat-info p { font-size: 0.62rem; }
             .cal-weekday { font-size: 0.58rem; padding: 5px 0; }
         }
+        .face-guide {
+            position: absolute;
+            top: 50%; left: 50%;
+            transform: translate(-50%, -50%);
+            width: 200px; height: 200px;
+            border: 2px dashed var(--border);
+            border-radius: 50%;
+            display: flex;
+            align-items: center;
+            justify-content: center;
+            color: var(--text-tertiary);
+            font-size: 0.75rem;
+            transition: border-color 0.2s, background 0.2s;
+        }
+        .face-guide.active {
+            border-color: var(--primary);
+            background: var(--primary-50, #EEF2FF);
+            color: var(--primary);
+        }
+        .face-guide .instructions {
+            text-align: center;
+            max-width: 180px;
+            padding: 8px;
+        }
+        .face-guide .hint {
+            font-size: 0.65rem;
+            margin-top: 4px;
+            color: var(--text-tertiary);
+        }
+        .detection-pending { opacity: 0.7; }
     </style>
 
     <script src="../../js/auth.js"></script>
     <script src="../../js/dashboard.js"></script>
     <script src="../../js/tickets.js"></script>
+
+    <!-- TensorFlow.js and MediaPipe face detection models -->
+    <script src="https://cdn.jsdelivr.net/npm/@tensorflow/tfjs@latest"></script>
+    <script src="https://cdn.jsdelivr.net/npm/@tensorflow-models/face-detection@latest"></script>
+
     <script>
         const dayNames = ['Sunday','Monday','Tuesday','Wednesday','Thursday','Friday','Saturday'];
         const shortDayNames = ['Sun','Mon','Tue','Wed','Thu','Fri','Sat'];
@@ -160,24 +225,25 @@
         let currentView = 'month';
         let lastRecords = [];
         let lastHolidays = [];
-        let lastLeaveDays = new Set();   // approved-leave YYYY-MM-DD keys
-        let leaveClass = {};             // key -> 'paid' | 'lop' (module scope: shared by list + monthly views)
+        let lastLeaveDays = new Set();
+        let leaveClass = {};
         let lastMonthCounts = null;
 
-        // Expand an approved leave range into per-day keys.
-        function expandLeaveDays(startRaw, endRaw) {
-            const s = (startRaw || '').split('T')[0];
-            const e = (endRaw || '').split('T')[0];
-            if (!s || !e) return [];
-            const out = [];
-            const cur = new Date(s + 'T00:00:00Z');
-            const end = new Date(e + 'T00:00:00Z');
-            while (cur <= end && out.length < 62) {
-                out.push(cur.toISOString().substring(0, 10));
-                cur.setUTCDate(cur.getUTCDate() + 1);
-            }
-            return out;
-        }
+        let tfModel = null;           // TensorFlow face detection model
+        let videoElem = null;
+        let canvasElem = null;
+        let ctx = null;
+        let faceBoxElem = null;
+        let faceStatusElem = null;
+        let faceStatusIcon = null;
+        let faceStatusText = null;
+        let camError = null;
+        let checkinMsg = null;
+        let capturedBase64 = null;
+        let camStream = null;
+        let isFaceDetected = false;
+        let detectionStableCount = 0;
+        const STABLE_REQUIRED = 3;  // frames of consistent detection
 
         document.addEventListener('DOMContentLoaded', () => {
             if (!checkAuth()) throw new Error('Not authenticated');
@@ -191,8 +257,6 @@
             const now = new Date();
             select.value = now.getMonth() + 1;
             document.getElementById('filterYear').value = now.getFullYear();
-            // Open on the visual month grid - it communicates the month at a
-            // glance far better than the row list.
             setView('month');
             loadData();
         });
@@ -213,8 +277,6 @@
             const year = document.getElementById('filterYear').value;
             const container = document.getElementById('tableContainer');
 
-            // Day-keyed cache paints the page instantly on revisit; the
-            // network call below keeps it accurate right after.
             const cacheKey = 'gensar_att_' + month + '_' + year + '_' + getTodayIST();
             let cached = null;
             try { cached = JSON.parse(localStorage.getItem(cacheKey) || 'null'); } catch (e) { cached = null; }
@@ -249,16 +311,12 @@
             const container = document.getElementById('tableContainer');
             const summaryEl = document.getElementById('summaryBar');
 
-            // Month counters - SINGLE PASS over calendar days (no double count).
-            // Policy (matches payroll): first approved leave day each month is
-            // PAID; anything beyond that is LOP and lands under Absent.
             const counts = { present: 0, late: 0, 'half-day': 0, absent: 0, weekoff: 0, holiday: 0, leave: 0 };
             const holidayMap = {};
             (lastHolidays || []).forEach(h => { const k = (h.date || '').split('T')[0]; if (k) holidayMap[k] = h.name; });
             const statusByDate = {};
             records.forEach(a => { statusByDate[(a.date || '').split('T')[0]] = a; });
 
-            // Classify only this month's approved leave days: first day 'paid', rest 'lop'.
             const monthPrefix = year + '-' + String(month).padStart(2, '0') + '-';
             leaveClass = {};
             Array.from(lastLeaveDays).filter(k => k.startsWith(monthPrefix)).sort().forEach(k => {
@@ -287,7 +345,6 @@
                 const dow = new Date(year, month - 1, dd).getDay();
                 if (dow === 0 || dow === 6) { counts.weekoff++; continue; }
                 if (leaveClass[key]) {
-                    // Approved leave: paid for the monthly quota, LOP beyond it.
                     if (leaveClass[key] === 'paid') { /* counts.leave already tallied */ }
                     else counts.absent++;
                     continue;
@@ -298,7 +355,7 @@
 
             const totalPresent = counts.present + counts.late + counts['half-day'] + counts.leave + counts.weekoff + counts.holiday;
             document.getElementById('attStatsBar').innerHTML = buildStatsCardsHtml(counts);
-            summaryEl.innerHTML = '<span style="font-weight:500;">Total Present Days (incl. late logins, half days, paid leaves, week offs &amp; holidays): <strong>' + totalPresent + '</strong> / ' + daysInMonth + ' total days in ' + fullMonthNames[month - 1] + ' ' + year + '</span>';
+            summaryEl.innerHTML = '<span style="font-weight:500;">Total Present Days (incl. late logins, half days, paid leaves, week offs & holidays): <strong>' + totalPresent + '</strong> / ' + daysInMonth + ' total days in ' + fullMonthNames[month - 1] + ' ' + year + '</span>';
 
             if (records.length === 0) {
                 showEmptyState(container, 'fa-clock', 'No Records', 'No attendance records for this period');
@@ -306,59 +363,58 @@
                 return;
             }
 
-            const todayStr = getTodayIST();
-                    let html = '<div class="table-container"><table><thead><tr><th>Date</th><th>Day</th><th>Check In</th><th>Check Out</th><th>Location</th><th>Hours Worked</th><th>Status</th><th>Overtime</th></tr></thead><tbody>';
-                    records.forEach(a => {
-                        const d = new Date(a.date);
-                        const adate = a.date ? a.date.split('T')[0] : '';
-                        const isToday = adate === todayStr;
-                        const isLate = a.status === 'late';
-                        let rowStyle = '';
-                        if (isToday) rowStyle = 'background:var(--primary-50);';
-                        else if (isLate) rowStyle = 'background:rgba(239,68,68,0.04);';
+            let html = '<div class="table-container"><table><thead><tr><th>Date</th><th>Day</th><th>Check In</th><th>Check Out</th><th>Location</th><th>Hours Worked</th><th>Status</th><th>Overtime</th></tr></thead><tbody>';
+            records.forEach(a => {
+                const d = new Date(a.date);
+                const adate = a.date ? a.date.split('T')[0] : '';
+                const isToday = adate === todayStr;
+                const isLate = a.status === 'late';
+                let rowStyle = '';
+                if (isToday) rowStyle = 'background:var(--primary-50);';
+                else if (isLate) rowStyle = 'background:rgba(239,68,68,0.04);';
 
-                        let hoursWorked = '-';
-                        if (a.check_in && a.check_out) {
-                            const ci = a.check_in.split(':').map(Number);
-                            const co = a.check_out.split(':').map(Number);
-                            let diffMin = (co[0]*60+co[1]) - (ci[0]*60+ci[1]);
-                            const breakLog = (() => { try { return JSON.parse(a.break_log || '[]'); } catch { return []; } })();
-                            breakLog.forEach(b => {
-                                if (b.start && b.end) {
-                                    const bs = b.start.split(':').map(Number);
-                                    const be = b.end.split(':').map(Number);
-                                    diffMin -= ((be[0]*60+be[1]) - (bs[0]*60+bs[1]));
-                                }
-                            });
-                            if (diffMin < 0) diffMin = 0;
-                            if (diffMin > 0) hoursWorked = (diffMin/60).toFixed(1) + 'h';
+                let hoursWorked = '-';
+                if (a.check_in && a.check_out) {
+                    const ci = a.check_in.split(':').map(Number);
+                    const co = a.check_out.split(':').map(Number);
+                    let diffMin = (co[0]*60+co[1]) - (ci[0]*60+ci[1]);
+                    const breakLog = (() => { try { return JSON.parse(a.break_log || '[]'); } catch { return []; } })();
+                    breakLog.forEach(b => {
+                        if (b.start && b.end) {
+                            const bs = b.start.split(':').map(Number);
+                            const be = b.end.split(':').map(Number);
+                            diffMin -= ((be[0]*60+be[1]) - (bs[0]*60+bs[1]));
                         }
-
-                        let locHtml = '-';
-                        const loc = a.check_in_location || '';
-                        if (loc && loc.includes(',')) {
-                            const [lat, lon] = loc.split(',');
-                            locHtml = '<a href="https://www.google.com/maps?q=' + encodeURIComponent(lat.trim() + ',' + lon.trim()) + '" target="_blank" rel="noopener" style="color:var(--primary);text-decoration:none;" title="' + escapeHtml(loc) + '"><i class="fas fa-map-marker-alt"></i></a>';
-                        } else if (loc) {
-                            locHtml = '<span style="font-size:0.75rem;">' + escapeHtml(loc) + '</span>';
-                        }
-
-                        html += '<tr style="' + rowStyle + '">';
-                        html += '<td>' + formatDate(a.date) + (isToday ? ' <span class="badge badge-primary" style="font-size:0.6rem;">Today</span>' : '') + '</td>';
-                        html += '<td>' + dayNames[d.getDay()] + '</td>';
-                        html += '<td>' + escapeHtml(a.check_in || '-') + '</td>';
-                        html += '<td>' + escapeHtml(a.check_out || '-') + '</td>';
-                        html += '<td style="text-align:center;">' + locHtml + '</td>';
-                        html += '<td>' + hoursWorked + '</td>';
-                        const lvCls = leaveClass[adate];
-                        const isLeaveRow = a.status === 'absent' && !!lvCls;
-                        const leaveLabel = lvCls === 'lop' ? 'Absent (LOP)' : 'On Leave (Paid)';
-                        html += '<td><span class="badge badge-' + (isLeaveRow ? (lvCls === 'lop' ? 'danger' : 'info') : getStatusBadge(a.status)) + '">' + escapeHtml(isLeaveRow ? leaveLabel : getStatusText(a.status)) + '</span></td>';
-                        html += '<td>' + formatHours(a.overtime_hours) + '</td>';
-                        html += '</tr>';
                     });
-                html += '</tbody></table></div>';
-                container.innerHTML = html;
+                    if (diffMin < 0) diffMin = 0;
+                    if (diffMin > 0) hoursWorked = (diffMin/60).toFixed(1) + 'h';
+                }
+
+                let locHtml = '-';
+                const loc = a.check_in_location || '';
+                if (loc && loc.includes(',')) {
+                    const [lat, lon] = loc.split(',');
+                    locHtml = '<a href="https://www.google.com/maps?q=' + encodeURIComponent(lat.trim() + ',' + lon.trim()) + '" target="_blank" rel="noopener" style="color:var(--primary);text-decoration:none;" title="' + escapeHtml(loc) + '"><i class="fas fa-map-marker-alt"></i></a>';
+                } else if (loc) {
+                    locHtml = '<span style="font-size:0.75rem;">' + escapeHtml(loc) + '</span>';
+                }
+
+                html += '<tr style="' + rowStyle + '">';
+                html += '<td>' + formatDate(a.date) + (isToday ? ' <span class="badge badge-primary" style="font-size:0.6rem;">Today</span>' : '') + '</td>';
+                html += '<td>' + dayNames[d.getDay()] + '</td>';
+                html += '<td>' + escapeHtml(a.check_in || '-') + '</td>';
+                html += '<td>' + escapeHtml(a.check_out || '-') + '</td>';
+                html += '<td style="text-align:center;">' + locHtml + '</td>';
+                html += '<td>' + hoursWorked + '</td>';
+                const lvCls = leaveClass[adate];
+                const isLeaveRow = a.status === 'absent' && !!lvCls;
+                const leaveLabel = lvCls === 'lop' ? 'Absent (LOP)' : 'On Leave (Paid)';
+                html += '<td><span class="badge badge-' + (isLeaveRow ? (lvCls === 'lop' ? 'danger' : 'info') : getStatusBadge(a.status)) + '">' + escapeHtml(isLeaveRow ? leaveLabel : getStatusText(a.status)) + '</span></td>';
+                html += '<td>' + formatHours(a.overtime_hours) + '</td>';
+                html += '</tr>';
+            });
+            html += '</tbody></table></div>';
+            container.innerHTML = html;
             renderMonthlyView();
         }
 
@@ -403,20 +459,19 @@
                 const isFuture = isFutureMonthCal || date > new Date();
 
                 let cls = '', tag = '', tagColor = '', checkIn = '', checkOut = '', extra = '';
-                // Future month: no counting, just grey cells
+
                 if (isFutureMonthCal) {
                     cls = 'future';
                     html += '<div class="cal-cell ' + cls + (isToday ? ' today' : '') + '"><div class="cal-day">' + d + '</div></div>';
                     continue;
                 }
-                // A declared holiday always wins over a stale auto-absent row.
+
                 if (rec && !(rec.status === 'absent' && holidayDates[dateStr])) {
                     const status = rec.status;
                     if (status === 'present') { cls = 'cal-present'; tag = 'Present'; counts.present++; }
                     else if (status === 'late') { cls = 'cal-late'; tag = 'Late'; counts.late++; }
                     else if (status === 'half-day') { cls = 'cal-half-day'; tag = 'Half Day'; counts['half-day']++; }
                     else if (status === 'absent' && leaveClass[dateStr]) {
-                        // Approved leave: paid within monthly quota, LOP beyond.
                         if (leaveClass[dateStr] === 'paid') { cls = 'cal-leave'; tag = 'On Leave (Paid)'; counts.leave++; }
                         else { cls = 'cal-absent'; tag = 'Absent (LOP)'; counts.absent++; }
                     }
@@ -428,17 +483,13 @@
                 } else if (isFuture) {
                     cls = 'future';
                 } else if (holidayDates[dateStr]) {
-                    // Holidays must win over weekends: a Sunday holiday should
-                    // show its name, not "Week Off".
                     cls = 'cal-holiday'; tag = holidayDates[dateStr]; counts.holiday++;
                 } else if (dayOfWeek === 0 || dayOfWeek === 6) {
                     cls = 'cal-weekoff'; tag = 'Week Off'; counts.weekoff++;
                 } else if (leaveClass[dateStr]) {
-                    // Approved leave with no attendance row yet - never absent.
                     if (leaveClass[dateStr] === 'paid') { cls = 'cal-leave'; tag = 'On Leave (Paid)'; counts.leave++; }
                     else { cls = 'cal-absent'; tag = 'Absent (LOP)'; counts.absent++; }
                 } else if (dateStr === todayStr) {
-                    // Today before check-in is not an absence yet.
                     cls = 'cal-cell';
                 } else {
                     cls = 'cal-absent'; tag = 'Absent'; counts.absent++;
@@ -458,7 +509,6 @@
                 html += '</div>';
             }
             html += '</div>';
-
             container.innerHTML = html;
         }
 
@@ -485,7 +535,323 @@
             html += statCard(counts.holiday, 'Holidays', cardColors.holiday);
             html += '</div>';
             return html;
+        // ---------- Face detection + Attendance Check-In/Out ----------
+        let camStream = null;
+        let isFaceDetected = false;
+        let capturedBase64 = null;
+        const MIN_FACE_CONFIDENCE = 0.5;
+        const MIN_STABLE_FRAMES = 3;
+
+        videoElem = document.getElementById('camVideo');
+        canvasElem = document.getElementById('camCanvas');
+        ctx = canvasElem.getContext('2d');
+        faceBoxElem = document.getElementById('faceBox');
+        faceStatusElem = document.getElementById('faceStatus');
+        faceStatusIcon = document.getElementById('faceStatusIcon');
+        faceStatusText = document.getElementById('faceStatusText');
+        btnStart = document.getElementById('btnStartCam');
+        btnCapture = document.getElementById('btnCapture');
+        btnRetake = document.getElementById('btnRetake');
+        btnCheckIn = document.getElementById('btnCheckIn');
+        btnCheckOut = document.getElementById('btnCheckOut');
+        camError = document.getElementById('camError');
+        checkinMsg = document.getElementById('checkinMsg');
+        photoInput = document.getElementById('capturedPhoto');
+
+        // TensorFlow.js face detection model
+        async function loadTfFaceModel() {
+            if (tfModel) return tfModel;
+            try {
+                tfModel = await faceDetection.SSDMobilenetv1.loadFromTensorFlowModelsBundle('');
+                // Fallback: use the default model bundle path
+                // The model will be downloaded automatically on first detectFace call
+                // if using fromTFHub, or we can use loadWeightsFromUrl
+                tfModel.setMinDetectionConfidence(MIN_FACE_CONFIDENCE);
+                return tfModel;
+            } catch (e) {
+                console.warn('Could not load TensorFlow face model from default bundle', e);
+                // Try loading from TF Hub
+                try {
+                    // SSD Mobilenet v1 from TF Hub
+                    const model = await faceDetection.loadTfjsModel(
+                        'https://cdn.jsdelivr.net/npm/@tensorflow-models/face-detection@1.1.5/models/ssd-mobilnet/',
+                        'https://storage.googleapis.com/tfjs-models/tfjs/ssd_mobilnet/manifest.json'
+                    );
+                    model.setMinDetectionConfidence(MIN_FACE_CONFIDENCE);
+                    tfModel = model;
+                    return tfModel;
+                } catch (e2) {
+                    console.error('Face detection model loading failed', e2);
+                    return null;
+                }
+            }
         }
+
+        async function loadFaceModelsTfjs() {
+            try {
+                // Initialize TensorFlow.js
+                if (!tfjs) {
+                    // tfjs is already loaded via CDN script tag
+                }
+                // The face-detection model will be loaded on demand
+                faceStatusText.textContent = 'Loading face detection model...';
+                await loadTfFaceModel();
+                faceStatusText.textContent = 'Face detection ready. Start camera.';
+            } catch (e) {
+                console.warn('TensorFlow face model loading issue', e);
+                faceStatusText.textContent = 'Face detection unavailable - blank check only.';
+                faceStatus.style.display = 'none';
+            }
+        }
+
+        async function startCamera() {
+            try {
+                camStream = await navigator.mediaDevices.getUserMedia({
+                    video: { facingMode: 'environment', width: 640, height: 480 },
+                    audio: false
+                });
+                videoElem.srcObject = camStream;
+                videoElem.style.display = 'block';
+                btnStart.style.display = 'none';
+                btnCapture.style.display = 'inline-block';
+                camError.style.display = 'none';
+                faceStatus.style.display = 'block';
+                faceBox.style.display = 'block';
+                detectFaceLoop();
+            } catch (e) {
+                camError.textContent = 'Camera access denied. Please allow camera permission.';
+                camError.style.display = 'block';
+                console.error(e);
+            }
+        }
+
+        async function detectFaceLoop() {
+            if (!camStream) return;
+            if (videoElem.readyState < 2) { setTimeout(detectFaceLoop, 100); return; }
+
+            try {
+                // Detect face using TensorFlow.js
+                const detections = await detectFaceTensorFlow(videoElem);
+                
+                if (detections && detections.length > 0) {
+                    // Take the best detection (highest confidence)
+                    const best = detections[0];
+                    if (best.score >= MIN_FACE_CONFIDENCE) {
+                        isFaceDetected = true;
+                        detectionStableCount++;
+                        if (detectionStableCount >= STABLE_REQUIRED) {
+                            // Enable capture after stable detection
+                            btnCapture.disabled = false;
+                            faceStatusIcon.textContent = '✅';
+                            faceStatusText.textContent = 'Face detected! Ready to capture.';
+                            faceStatus.style.background = '#d1fae5';
+                            faceStatus.style.color = '#065f46';
+                            
+                            // Draw face bounding box
+                            drawFaceBox(best.box);
+                            faceBoxElem.style.display = 'block';
+                        }
+                    } else {
+                        isFaceDetected = false;
+                        detectionStableCount = 0;
+                        btnCapture.disabled = true;
+                        faceStatusIcon.textContent = '❌';
+                        faceStatusText.textContent = 'Face detected but low confidence. Please adjust position.';
+                        faceStatus.style.background = '#fbbf24';
+                        faceStatus.style.color = '#92400e';
+                        faceBoxElem.style.display = 'none';
+                    }
+                } else {
+                    isFaceDetected = false;
+                    detectionStableCount = 0;
+                    btnCapture.disabled = true;
+                    faceStatusIcon.textContent = '❌';
+                    faceStatusText.textContent = 'No face detected. Please show your face clearly.';
+                    faceStatus.style.background = '#fee2e2';
+                    faceStatus.style.color = '#991b1b';
+                    faceBoxElem.style.display = 'none';
+                }
+            } catch (e) {
+                // ignore frame errors
+            }
+            setTimeout(detectFaceLoop, 300);
+        }
+
+        // Detect face using TensorFlow.js SSD Mobilenet
+        async function detectFaceTensorFlow(videoElement) {
+            if (!tfModel) return [];
+            try {
+                // Resize video frame to model input size (128x128 for SSD Mobilenet)
+                const width = videoElement.videoWidth;
+                const height = videoElement.videoHeight;
+                
+                // Create a tensor from the video element
+                const tensor = tf.tidy(() => {
+                    // Extract from video, resize, and normalize
+                    const img = tf.browser.fromVideo(videoElement, 'rgb', [height, width]);
+                    const resized = img.resizeNearestNeighbor([128, 128]);
+                    // SSD Mobilenet expects pixel values [0, 1]
+                    return resized.toFloat().div(tf.scalar(255.0));
+                });
+                
+                // Run detection
+                const predictions = await tfModel.detect(tensor);
+                tensor.dispose();
+                
+                // Convert to our format
+                if (!predictions || predictions.length === 0) return [];
+                
+                // SSD Mobilenet returns [x, y, width, height] in resized coordinate space
+                // Scale back to original video dimensions
+                const scaleX = videoElement.videoWidth / 128;
+                const scaleY = videoElement.videoHeight / 128;
+                
+                return predictions.map(p => ({
+                    box: {
+                        x: p.box[0] * scaleX,
+                        y: p.box[1] * scaleY,
+                        width: p.box[2] * scaleX,
+                        height: p.box[3] * scaleY
+                    },
+                    score: p.score
+                }));
+            } catch (e) {
+                console.error('Face detection error', e);
+                return [];
+            }
+        }
+
+        function drawFaceBox(box) {
+            const faceInner = faceBoxElem.querySelector('.face-box-inner');
+            if (!faceInner) return;
+            
+            const videoWidth = videoElem.videoWidth || 260;
+            const videoHeight = videoElem.videoHeight || 195;
+            
+            // Normalize box coordinates to video dimensions
+            const x = box.x;
+            const y = box.y;
+            const w = Math.max(1, box.width);
+            const h = Math.max(1, box.height);
+            
+            faceInner.style.width = `${w}px`;
+            faceInner.style.height = `${h}px`;
+            faceInner.style.left = `${x}px`;
+            faceInner.style.top = `${y}px`;
+            
+            // Change border color based on detection state
+            faceInner.style.borderColor = '#10b981';
+            faceInner.style.boxShadow = '0 0 0 2px rgba(16, 185, 129, 0.15)';
+        }
+
+        btnStart.onclick = () => {
+            loadFaceModelsTfjs();
+            startCamera();
+        };
+
+        btnCapture.onclick = () => {
+            if (!isFaceDetected) {
+                showMsg('Face is not recognized. Please click another photo and show your face clearly.', 'danger');
+                return;
+            }
+            // Capture the photo
+            ctx.drawImage(videoElem, 0, 0, canvasElem.width, canvasElem.height);
+            capturedBase64 = canvasElem.toDataURL('image/jpeg', 0.8);
+            photoInput.value = capturedBase64;
+
+            btnCapture.style.display = 'none';
+            btnRetake.style.display = 'inline-block';
+            btnCheckIn.style.display = 'block';
+            btnCheckOut.style.display = 'block';
+            videoElem.style.display = 'none';
+            faceStatus.style.display = 'none';
+            camError.style.display = 'none';
+            showMsg('Photo captured. Tap Check-In or Check-Out.', 'success');
+        };
+
+        btnRetake.onclick = () => {
+            capturedBase64 = null;
+            photoInput.value = '';
+            btnCapture.style.display = 'inline-block';
+            btnRetake.style.display = 'none';
+            btnCheckIn.style.display = 'none';
+            btnCheckOut.style.display = 'none';
+            videoElem.style.display = 'block';
+            faceStatus.style.display = 'block';
+            isFaceDetected = false;
+            detectionStableCount = 0;
+            btnCapture.disabled = true;
+            faceBoxElem.style.display = 'none';
+            detectFaceLoop();
+            showMsg('');
+        };
+
+        async function getLocationPromise() {
+            return new Promise((resolve, reject) => {
+                if (!navigator.geolocation) return reject(new Error('Geolocation not supported'));
+                navigator.geolocation.getCurrentPosition(
+                    (pos) => resolve(`${pos.latitude.toFixed(6)},${pos.longitude.toFixed(6)}`),
+                    (err) => reject(err),
+                    { enableHighAccuracy: true, timeout: 10000 }
+                );
+            });
+        }
+
+        async function submitAttendance(type) {
+            if (!capturedBase64) {
+                showMsg('Please capture a photo first.', 'danger');
+                return;
+            }
+            camError.style.display = 'none';
+            btnCheckIn.disabled = btnCheckOut.disabled = true;
+            showMsg('Sending...', 'info');
+
+            try {
+                const location = await getLocationPromise().catch(() => '');
+                const res = await apiCall(`/attendance/${type}`, 'POST', {
+                    photo: capturedBase64,
+                    location: location
+                });
+                if (res.success) {
+                    showMsg(res.message || (type + ' recorded successfully.'), 'success');
+                    if (camStream) { camStream.getTracks().forEach(t => t.stop()); camStream = null; }
+                    videoElem.style.display = 'none';
+                    btnCapture.style.display = 'none';
+                    btnRetake.style.display = 'none';
+                    btnCheckIn.style.display = 'none';
+                    btnCheckOut.style.display = 'none';
+                    btnStart.style.display = 'inline-block';
+                    capturedBase64 = null;
+                    loadData();
+                } else {
+                    showMsg(res.message || 'Failed. Please try again.', 'danger');
+                }
+            } catch (e) {
+                showMsg('Network error. Please try again.', 'danger');
+            } finally {
+                btnCheckIn.disabled = btnCheckOut.disabled = false;
+            }
+        }
+
+        function showMsg(text, kind) {
+            checkinMsg.innerHTML = '';
+            if (!text) return;
+            const cls = kind === 'success' ? 'badge-success' : (kind === 'danger' ? 'badge-danger' : 'badge-info');
+            checkinMsg.innerHTML = '<div class="badge ' + cls + '" style="display:inline-block;padding:8px 12px;border-radius:6px;">' + escapeHtml(text) + '</div>';
+        }
+
+        btnCheckIn.onclick = () => submitAttendance('check-in');
+        btnCheckOut.onclick = () => submitAttendance('check-out');
+
+        // Initialize - load face models lazily on first camera start
+        // (Not here to avoid unnecessary model download)
+        // loadFaceModelsTfjs();
+
+        // Keep old face status element visible but empty until camera starts
+        faceStatus.style.display = 'block';
+        faceStatusText.textContent = 'Click Start Camera to initialize face detection.';
+        faceStatus.style.background = '#e5e7eb';
+        faceStatus.style.color = '#374151';
     </script>
 </body>
 </html>
