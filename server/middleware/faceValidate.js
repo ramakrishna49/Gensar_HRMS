@@ -1,4 +1,4 @@
-const Jimp = require('jimp');
+const { Jimp, ResizeStrategy, intToRGBA } = require('jimp');
 
 /**
  * Check if image is blank / low contrast (all white, all black, or single flat color).
@@ -6,15 +6,19 @@ const Jimp = require('jimp');
  */
 async function isBlankImage(buffer, threshold = 14) {
     const image = await Jimp.read(buffer);
+    return isBlankBitmap(image, threshold);
+}
+
+function isBlankBitmap(image, threshold) {
     // Downscale for speed
-    image.resize(60, 60, Jimp.RESIZE_NEAREST_NEIGHBOR);
-    const w = image.getWidth();
-    const h = image.getHeight();
+    image.resize({ w: 60, h: 60, mode: ResizeStrategy.NEAREST_NEIGHBOR });
+    const w = image.width;
+    const h = image.height;
     let min = 255;
     let max = 0;
     for (let y = 0; y < h; y++) {
         for (let x = 0; x < w; x++) {
-            const rgba = Jimp.intToRGBA(image.getPixelColor(x, y));
+            const rgba = intToRGBA(image.getPixelColor(x, y));
             const gray = 0.299 * rgba.r + 0.587 * rgba.g + 0.114 * rgba.b;
             if (gray < min) min = gray;
             if (gray > max) max = gray;
@@ -36,13 +40,13 @@ async function detectFaceSimple(buffer) {
         const image = await Jimp.read(buffer);
         
         // Downscale for speed (face detection on full res is slow)
-        const scale = Math.min(1, 256 / Math.max(image.getWidth(), image.getHeight()));
-        const targetW = Math.max(1, Math.round(image.getWidth() * scale));
-        const targetH = Math.max(1, Math.round(image.getHeight() * scale));
-        image.resize(targetW, targetH, Jimp.RESIZE_NEAREST_NEIGHBOR);
+        const scale = Math.min(1, 256 / Math.max(image.width, image.height));
+        const targetW = Math.max(1, Math.round(image.width * scale));
+        const targetH = Math.max(1, Math.round(image.height * scale));
+        image.resize({ w: targetW, h: targetH, mode: ResizeStrategy.NEAREST_NEIGHBOR });
 
-        const w = image.getWidth();
-        const h = image.getHeight();
+        const w = image.width;
+        const h = image.height;
         
         if (w < 20 || h < 20) {
             return { hasFace: false, confidence: 0, reason: 'image-too-small' };
@@ -59,7 +63,7 @@ async function detectFaceSimple(buffer) {
         
         for (let y = 0; y < h; y++) {
             for (let x = 0; x < w; x++) {
-                const rgba = Jimp.intToRGBA(image.getPixelColor(x, y));
+                const rgba = intToRGBA(image.getPixelColor(x, y));
                 // Convert RGB to HSV
                 const r = rgba.r / 255.0;
                 const g = rgba.g / 255.0;
@@ -134,13 +138,13 @@ async function detectFaceSimple(buffer) {
             // Check for edge/texture complexity - faces have distinct features
             let gradientSum = 0;
             const imgForGrad = await Jimp.read(buffer);
-            imgForGrad.resize(32, 32, Jimp.RESIZE_BILINEAR);
+            imgForGrad.resize({ w: 32, h: 32, mode: ResizeStrategy.BILINEAR });
             
-            for (let y = 1; y < imgForGrad.getHeight() - 1; y++) {
-                for (let x = 1; x < imgForGrad.getWidth() - 1; x++) {
-                    const prevRGBA = Jimp.intToRGBA(imgForGrad.getPixelColor(x - 1, y));
-                    const currRGBA = Jimp.intToRGBA(imgForGrad.getPixelColor(x, y));
-                    const nextRGBA = Jimp.intToRGBA(imgForGrad.getPixelColor(x + 1, y));
+            for (let y = 1; y < imgForGrad.height - 1; y++) {
+                for (let x = 1; x < imgForGrad.width - 1; x++) {
+                    const prevRGBA = intToRGBA(imgForGrad.getPixelColor(x - 1, y));
+                    const currRGBA = intToRGBA(imgForGrad.getPixelColor(x, y));
+                    const nextRGBA = intToRGBA(imgForGrad.getPixelColor(x + 1, y));
                     
                     const gx = Math.abs(
                         (nextRGBA.r || 0) - (prevRGBA.r || 0)
@@ -150,8 +154,8 @@ async function detectFaceSimple(buffer) {
                         (nextRGBA.b || 0) - (prevRGBA.b || 0)
                     );
                     
-                    const bottomRGBA = Jimp.intToRGBA(imgForGrad.getPixelColor(x, y - 1));
-                    const topRGBA = Jimp.intToRGBA(imgForGrad.getPixelColor(x, y + 1));
+                    const bottomRGBA = intToRGBA(imgForGrad.getPixelColor(x, y - 1));
+                    const topRGBA = intToRGBA(imgForGrad.getPixelColor(x, y + 1));
                     const gy = Math.abs(
                         (topRGBA.r || 0) - (bottomRGBA.r || 0)
                     ) + Math.abs(
@@ -164,7 +168,7 @@ async function detectFaceSimple(buffer) {
                 }
             }
             
-            const avgGradient = gradientSum / ((imgForGrad.getWidth() - 2) * (imgForGrad.getHeight() - 2));
+            const avgGradient = gradientSum / ((imgForGrad.width - 2) * (imgForGrad.height - 2));
             // If gradient is very low, the image might not have a face
             if (avgGradient < 20) {
                 // Very smooth image - likely no face or compressed too much
@@ -251,8 +255,8 @@ async function detectFace(buffer, provider = 'none') {
  */
 async function validateFacePhoto(req, res, next) {
     try {
-        const photo = req.body.photo;
-        if (!(photo || '').startsWith('data:image/')) {
+        const photo = req.body?.photo;
+        if (typeof photo !== 'string' || !photo.startsWith('data:image/')) {
             return res.status(400).json({
                 success: false,
                 message: 'Selfie is mandatory. Allow camera and capture your face.'
@@ -269,9 +273,16 @@ async function validateFacePhoto(req, res, next) {
 
         const buffer = Buffer.from(m[2], 'base64');
 
-        // 1. Blank image check
-        const blank = await isBlankImage(buffer);
-        if (blank) {
+        let image;
+        try {
+            image = await Jimp.read(buffer);
+        } catch (error) {
+            return res.status(400).json({
+                success: false,
+                message: 'Invalid image. Retake the selfie and try again.'
+            });
+        }
+        if (isBlankBitmap(image, 14)) {
             return res.status(400).json({
                 success: false,
                 message: 'Image appears blank. Please capture a clear photo of your face.'
