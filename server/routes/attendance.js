@@ -549,7 +549,7 @@ router.get('/late-count', verifyToken, isAdmin, async (req, res) => {
                 AND (a.status = 'late' OR (a.status = 'half-day' AND a.remarks ~* $3))
             WHERE e.status = 'active' AND e.role != 'admin'
             GROUP BY e.id
-            HAVING late_count > 0
+            HAVING COUNT(a.id) > 0
             ORDER BY late_count DESC`,
             [month, year, HD4_MARKER_SQL]
         );

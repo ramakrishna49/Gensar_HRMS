@@ -169,8 +169,11 @@ router.get('/requests', verifyToken, isManager, async (req, res) => {
             profilesQuery ? query(profilesQuery.text, profilesQuery.values) : Promise.resolve({ rows: [] }),
             // Regularizations live in a table that may predate the feature -
             // repair/retry and never let it break the bell.
-            regsQuery ? safe(runWithSchemaRepair(() => query(regsQuery.text, regsQuery.values)))
-                .catch(() => ({ rows: [] })) : Promise.resolve({ rows: [] })
+            regsQuery ? runWithSchemaRepair(() => query(regsQuery.text, regsQuery.values))
+                .catch(error => {
+                    console.error('Regularization notifications failed:', error.code || error.name);
+                    return { rows: [] };
+                }) : Promise.resolve({ rows: [] })
         ]);
 
         const feed = [

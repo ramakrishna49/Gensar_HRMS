@@ -736,11 +736,13 @@ CREATE TABLE IF NOT EXISTS project_settings (
 -- ============================================================
 
 -- Default project entries can be added via admin UI
-INSERT INTO projects (name, customer, description, status) VALUES
+INSERT INTO projects (name, customer, description, status)
+SELECT seed.name, seed.customer, seed.description, seed.status FROM (VALUES
 ('Travel Management', 'US', 'Travel management system', 'active'),
 ('Medical Billing', 'US', 'Medical billing processing', 'active'),
 ('KYC', 'US', 'Know Your Customer verification', 'active')
-ON CONFLICT (name) DO NOTHING;
+) AS seed(name, customer, description, status)
+WHERE NOT EXISTS (SELECT 1 FROM projects p WHERE p.name = seed.name);
 
 -- Default project employee assignments (idempotent - only adds if not exist)
 INSERT INTO project_employees (project_id, employee_id)

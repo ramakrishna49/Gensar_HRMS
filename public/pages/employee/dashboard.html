@@ -270,7 +270,7 @@
     <script src="../../js/tickets.js"></script>
     <script defer src="https://cdn.jsdelivr.net/npm/@tensorflow/tfjs@4.22.0/dist/tf.min.js"></script>
     <script defer src="https://cdn.jsdelivr.net/npm/@tensorflow-models/face-detection@1.0.3/dist/face-detection.min.js"></script>
-    <script src="/js/attendance-face-capture.js?v=3"></script>
+    <script src="/js/attendance-face-capture.js?v=4"></script>
 
     <script>
         let todayAttendance = null;
@@ -454,6 +454,7 @@
             document.getElementById('captureBtn').disabled = true;
             document.getElementById('cameraError').style.color = 'var(--danger)';
             if (navigator.mediaDevices && navigator.mediaDevices.getUserMedia) {
+                AttendanceFaceCapture.prepare();
                 navigator.mediaDevices.getUserMedia({ video: { facingMode: 'user', width: { ideal: 640 }, height: { ideal: 480 } } })
                     .then(stream => {
                         if (session !== cameraSession) {

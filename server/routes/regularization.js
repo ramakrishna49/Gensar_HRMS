@@ -169,44 +169,29 @@ router.post('/:id/review', verifyToken, async (req, res) => {
             return res.status(400).json({ success: false, message: 'This request was already reviewed' });
         }
 
-        await query('BEGIN');
-        try {
-            await q(
-                `UPDATE attendance_regularizations
+        // Apply the review and its attendance update atomically.
+        const reviewed = await q(
+            `WITH reviewed AS (
+                UPDATE attendance_regularizations
                 SET status = $1, reviewed_by = $2, review_note = $3, reviewed_at = NOW()
-                WHERE id = $4`,
-                [status, req.user.id, (review_note || '').trim() || null, req.params.id]
-            );
-
-            if (status === 'approved') {
-                // Write-back into attendance: update existing row or insert one.
-                const att = await q(
-                    'SELECT id, remarks FROM attendance WHERE employee_id = $1 AND date = $2',
-                    [requestRow.employee_id, requestRow.date]
-                );
-                if (att.rows.length > 0) {
-                    const alreadyTagged = String(att.rows[0].remarks || '').includes('[regularized]');
-                    await q(
-                        `UPDATE attendance SET
-                            check_in = COALESCE($1, check_in),
-                            check_out = COALESCE($2, check_out),
-                            status = CASE WHEN status IN ('absent') THEN 'present' ELSE status END,
-                            remarks = CASE WHEN $4 THEN remarks ELSE COALESCE(remarks, '') || ' [regularized]' END
-                        WHERE id = $3`,
-                        [requestRow.check_in, requestRow.check_out, att.rows[0].id, alreadyTagged]
-                    );
-                } else {
-                    await q(
-                        `INSERT INTO attendance (employee_id, date, check_in, check_out, status, remarks)
-                        VALUES ($1, $2, $3, $4, 'present', '[regularized]')`,
-                        [requestRow.employee_id, requestRow.date, requestRow.check_in, requestRow.check_out]
-                    );
-                }
-            }
-            await query('COMMIT');
-        } catch (txErr) {
-            try { await query('ROLLBACK'); } catch(e) {}
-            throw txErr;
+                WHERE id = $4 AND status = 'pending'
+                RETURNING id, employee_id, date, check_in, check_out, status
+            ), attendance_update AS (
+                INSERT INTO attendance (employee_id, date, check_in, check_out, status, remarks)
+                SELECT employee_id, date, check_in, check_out, 'present', '[regularized]'
+                FROM reviewed WHERE status = 'approved'
+                ON CONFLICT (employee_id, date) DO UPDATE SET
+                    check_in = COALESCE(EXCLUDED.check_in, attendance.check_in),
+                    check_out = COALESCE(EXCLUDED.check_out, attendance.check_out),
+                    status = CASE WHEN attendance.status = 'absent' THEN 'present' ELSE attendance.status END,
+                    remarks = CASE WHEN COALESCE(attendance.remarks, '') LIKE '%[regularized]%'
+                        THEN attendance.remarks ELSE COALESCE(attendance.remarks, '') || ' [regularized]' END
+            )
+            SELECT id FROM reviewed`,
+            [status, req.user.id, (review_note || '').trim() || null, req.params.id]
+        );
+        if (!reviewed.rows.length) {
+            return res.status(400).json({ success: false, message: 'This request was already reviewed' });
         }
 
         res.json({ success: true, message: 'Request ' + status });

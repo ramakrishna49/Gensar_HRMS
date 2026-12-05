@@ -13,7 +13,7 @@ const q = (sql, params) => runWithSchemaRepair(() => query(sql, params));
  */
 router.get('/', verifyToken, isAdmin, async (req, res) => {
     try {
-        const { projectId, setId, employeeId, date, view } = req.query;
+        const { projectId, setId, employeeId, date } = req.query;
         let condition = '';
         let params = [];
         let paramCount = 0;
@@ -39,7 +39,6 @@ router.get('/', verifyToken, isAdmin, async (req, res) => {
             params.push(date);
         }
     
-        condition = condition.substring(5); // Remove leading " AND "
     
         const result = await q(
             `SELECT pc.id, pc.project_id, pc.set_id, pc.employee_id, pc.work_date, pc.daily_count,
@@ -49,7 +48,7 @@ router.get('/', verifyToken, isAdmin, async (req, res) => {
              JOIN projects p ON pc.project_id = p.id
              JOIN project_sets s ON pc.set_id = s.id
              JOIN employees e ON pc.employee_id = e.id
-             WHERE ${condition}
+             ${condition ? `WHERE ${condition.slice(5)}` : ''}
              ORDER BY pc.work_date DESC, e.first_name, e.last_name`,
             params
         );

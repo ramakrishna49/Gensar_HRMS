@@ -180,7 +180,7 @@
 
     <script defer src="https://cdn.jsdelivr.net/npm/@tensorflow/tfjs@4.22.0/dist/tf.min.js"></script>
     <script defer src="https://cdn.jsdelivr.net/npm/@tensorflow-models/face-detection@1.0.3/dist/face-detection.min.js"></script>
-    <script src="/js/attendance-face-capture.js?v=3"></script>
+    <script src="/js/attendance-face-capture.js?v=4"></script>
 
     <script>
         const dayNames = ['Sunday','Monday','Tuesday','Wednesday','Thursday','Friday','Saturday'];
@@ -503,6 +503,7 @@
 
         btnStart.onclick = async () => {
             btnStart.disabled = true;
+            AttendanceFaceCapture.prepare();
             camError.style.display = 'none';
             showMsg('');
             try {

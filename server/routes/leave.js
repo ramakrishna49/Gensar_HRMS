@@ -1,6 +1,6 @@
 const express = require('express');
 const router = express.Router();
-const { query } = require('../config/database');
+const { query, getClient } = require('../config/database');
 const { verifyToken, isAdmin } = require('../middleware/auth');
 const { validateLeave } = require('../middleware/validation');
 const { istDateString, istYear } = require('../utils/date');
@@ -370,35 +370,40 @@ router.put('/approve/:id', verifyToken, isAdmin, async (req, res) => {
 // @desc    Employee cancels their own leave request (pending, or approved before it starts)
 // @access  Private
 router.post('/:id/cancel', verifyToken, async (req, res) => {
+    let client;
     try {
-        await query('BEGIN');
-        const sel = await query(
-            'SELECT id, status, start_date, end_date, employee_id FROM leave_applications WHERE id = $1 AND employee_id = $2 FOR UPDATE',
+        client = await getClient();
+        await client.query('BEGIN');
+        const sel = await client.query(
+            'SELECT id, status, start_date::text AS start_date, end_date, employee_id FROM leave_applications WHERE id = $1 AND employee_id = $2 FOR UPDATE',
             [req.params.id, req.user.id]
         );
         if (sel.rows.length === 0) {
-            await query('ROLLBACK');
+            await client.query('ROLLBACK');
             return res.status(404).json({ success: false, message: 'Leave request not found' });
         }
         const app = sel.rows[0];
         const today = istDateString();
         const isApproved = app.status === 'approved';
-        if (app.status !== 'pending' && !(isApproved && String(app.start_date).substring(0,10) > today)) {
-            await query('ROLLBACK');
+        if (app.status !== 'pending' && !(isApproved && app.start_date > today)) {
+            await client.query('ROLLBACK');
             return res.status(400).json({ success: false, message: 'This request can no longer be cancelled' });
         }
-        await query(`UPDATE leave_applications SET status = 'cancelled', updated_at = NOW() WHERE id = $1`, [req.params.id]);
+        await client.query(`UPDATE leave_applications SET status = 'cancelled', updated_at = NOW() WHERE id = $1`, [req.params.id]);
         if (isApproved) {
-            await query(
-                `DELETE FROM attendance WHERE employee_id = $1 AND date BETWEEN $2 AND $3 AND remarks LIKE 'On leave: ' || $4 || '%'`,
+            await client.query(
+                `DELETE FROM attendance WHERE employee_id = $1 AND date BETWEEN $2 AND $3 AND remarks LIKE 'On leave: ' || $4 || ' %'`,
                 [app.employee_id, app.start_date, app.end_date, String(app.id)]
             );
         }
-        await query('COMMIT');
+        await client.query('COMMIT');
         res.json({ success: true, message: 'Leave request cancelled' });
     } catch (error) {
-        try { await query('ROLLBACK'); } catch(e) {}
+        if (client) await client.query('ROLLBACK').catch(() => {});
+        console.error('Cancel request failed:', error.code || error.name);
         res.status(500).json({ success: false, message: 'Server error' });
+    } finally {
+        client?.release();
     }
 });
 

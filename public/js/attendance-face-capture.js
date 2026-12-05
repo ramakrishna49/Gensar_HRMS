@@ -20,6 +20,10 @@
         return detectors.get(modelType);
     }
 
+    function prepare() {
+        return Promise.allSettled([getDetector('short'), getDetector('full')]);
+    }
+
     function detect(image) {
         const result = pendingDetection.then(async () => {
             // Selfies are usually close to the camera. Check the wider scene
@@ -79,6 +83,7 @@
 
     function watch(video, overlay, onFaceCount, mirror = false) {
         let active = true;
+        let started = false;
         let timer;
         let previousCount;
         let animation;
@@ -149,14 +154,23 @@
         }
 
         function startWhenReady() {
-            if (!active || !frameReady()) return;
+            if (!active || started) return;
+            clearTimeout(timer);
+            if (!frameReady()) {
+                timer = setTimeout(startWhenReady, 100);
+                return;
+            }
+            started = true;
             video.removeEventListener('loadeddata', startWhenReady);
             video.removeEventListener('playing', startWhenReady);
             update();
         }
 
+        prepare();
         video.addEventListener('loadeddata', startWhenReady);
         video.addEventListener('playing', startWhenReady);
+        // Poll readiness as a fallback when a browser omits MediaStream events.
+        video.play().then(startWhenReady, startWhenReady);
         startWhenReady();
         return () => {
             active = false;
@@ -194,11 +208,11 @@
     }
 
     function liveMessage(count) {
-        if (count === null) return 'Face scan interrupted. Retrying…';
+        if (count === null) return 'Face scan interrupted. Retryingâ€¦';
         if (count === 1) return 'Face is recognized.';
         if (count > 1) return 'More than 1 face recognized.';
         return 'Face is not recognized.';
     }
 
-    window.AttendanceFaceCapture = { capture, watch, showFrame, liveMessage };
+    window.AttendanceFaceCapture = { prepare, capture, watch, showFrame, liveMessage };
 })();
